@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cameraTrack, recordingAt, timeAt } from "../../custom_components/reolink_stamina/frontend/timeline.js";
+import { cameraTrack, readZoom, recordingAt, rulerRow, saveZoom, timeAt } from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
 import { PlaybackSource } from "../../custom_components/reolink_stamina/frontend/playback/source.js";
 
@@ -19,6 +19,27 @@ assert.equal(recordingAt(track, boundary).row, next);
 assert.equal(recordingAt(track, timeAt(boundary, 15, 1000)).row, row);
 assert.equal(recordingAt(track, boundary - 300001), undefined);
 assert.equal(recordingAt(track, Date.parse(next.end)), undefined);
+
+// With nothing picked, the ruler borrows a row without selecting it, and then holds still.
+const dead = { ...next, id: "dead", playable: false };
+assert.equal(rulerRow([dead, other, next], null, null), other);
+assert.equal(rulerRow([other, next], next, other), next);
+assert.equal(rulerRow([other, next, row], null, row), row);
+assert.equal(rulerRow([other, next], null, row), next); // same camera
+assert.equal(rulerRow([other], null, row), other);
+assert.equal(rulerRow([dead], null, row), null);
+
+const saved = new Map();
+globalThis.localStorage = {
+  getItem: (key) => saved.get(key) ?? null,
+  setItem: (key, value) => saved.set(key, String(value)),
+};
+assert.equal(readZoom(), 2);
+saveZoom(0);
+assert.equal(readZoom(), 0);
+saved.set([...saved.keys()][0], "99");
+assert.equal(readZoom(), 2);
+delete globalThis.localStorage;
 
 const store = new StaminaStore({});
 store.buckets.set("day", { events });

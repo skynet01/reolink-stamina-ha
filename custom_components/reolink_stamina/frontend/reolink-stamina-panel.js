@@ -21,8 +21,12 @@ import {
   openingPlayerWidth,
   readPlayerWidth,
   savePlayerWidth,
+  TIMELINE_WIDTH,
+  sharedWidth,
   splitFits,
+  timelinePlacement,
 } from "./split.js";
+import { rulerRow } from "./timeline.js";
 import { forgetRoutesFromEarlierRelease } from "./playback/routes.js";
 import "./views/device-picker.js";
 import "./views/learned.js";
@@ -135,19 +139,50 @@ const STYLES = /* css */ `
 
 reolink-event-player { flex: 1 1 auto; min-width: 0; }
 
-reolink-recording-timeline { flex: 0 0 clamp(270px, 28%, 390px); border-right: 1px solid var(--rv-line); }
-.split.timeline .pane-list, .split.timeline .gutter { display: none; }
-:host .split.timeline .pane-player {
-  position: static; flex: 1 1 0; padding: 0; min-width: 0; min-height: 0;
-  animation: none; z-index: auto;
+/* ------------------------------------------------------------------ timeline */
+
+/* A column of its own before the list, wherever there is room for all three. */
+.split { position: relative; }
+reolink-recording-timeline {
+  flex: 0 0 ${TIMELINE_WIDTH}px;
+  box-sizing: border-box;
+  border-right: 1px solid var(--rv-line);
 }
-:host([data-layout="overlay"]) .split.timeline {
-  flex-direction: column; overflow: auto;
+/* Too narrow to dock: it floats over the list, which keeps its width and its place. */
+:host([data-timeline="floating"][data-layout="split"]) reolink-recording-timeline {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 300px; z-index: 3;
+  box-shadow: var(--rv-shadow);
 }
-:host([data-layout="overlay"]) .split.timeline .pane-player { flex: 1 0 auto; }
-:host([data-layout="overlay"]) .split.timeline reolink-event-player { height: auto; }
-:host([data-layout="overlay"]) reolink-recording-timeline {
-  order: 1; flex: 1 0 215px; border-right: none; border-top: 1px solid var(--rv-line);
+/* On a phone or a portrait window, a sheet under the list. In the flow while nothing is
+   playing, so it takes a share of what the toolbar left rather than of the screen. */
+:host([data-timeline][data-layout="overlay"]) .split { flex-direction: column; }
+:host([data-timeline][data-layout="overlay"]) .pane-list { flex: 1 1 0; min-height: 0; }
+:host([data-timeline][data-layout="overlay"]) reolink-recording-timeline {
+  order: 1; flex: 0 0 45%; min-height: 0;
+  padding-bottom: var(--rv-safe-bottom);
+  border-right: none; border-top: 1px solid var(--rv-line);
+}
+/* A playing clip covers the screen, so the sheet has to come up with it. */
+:host([data-timeline][data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline {
+  position: fixed; left: 0; right: 0; bottom: 0; height: 50dvh; z-index: 11;
+  box-shadow: var(--rv-shadow);
+}
+:host([data-timeline][data-layout="overlay"]) .pane-player { bottom: 50dvh; padding-bottom: 0; }
+/* Held sideways there is no height to share, so the drawer takes the left edge instead. */
+@media (orientation: landscape) {
+  :host([data-timeline][data-layout="overlay"]) .split { flex-direction: row; }
+  :host([data-timeline][data-layout="overlay"]) reolink-recording-timeline {
+    order: 0; flex-basis: 270px;
+    border-top: none; border-right: 1px solid var(--rv-line);
+  }
+  :host([data-timeline][data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline {
+    top: 0; right: auto; height: auto; width: calc(270px + var(--rv-safe-left));
+    padding-top: var(--rv-safe-top); padding-left: var(--rv-safe-left);
+  }
+  :host([data-timeline][data-layout="overlay"]) .pane-player {
+    bottom: 0; left: calc(270px + var(--rv-safe-left));
+    padding-left: 0; padding-bottom: var(--rv-safe-bottom);
+  }
 }
 
 /* ------------------------------------------------------------------- divider */
@@ -220,11 +255,13 @@ class ReolinkStaminaPanel extends HTMLElement {
     /** And the width that is actually applied, which is that one held inside the bounds. */
     this._appliedWidth = 0;
     this._onKeydown = (event) => {
-      if (event.key !== "Escape" || !this._store?.selectedEventId) return;
+      if (event.key !== "Escape") return;
       // While the player fills the screen, Escape is how you come back out of it — the
       // browser handles that, and closing the clip as well would be one press too many.
       if (document.fullscreenElement || document.webkitFullscreenElement) return;
-      this._closePlayer();
+      // A floating timeline is the thing on top, so it goes first. A docked one stays.
+      if (this.dataset.timeline === "floating") this._store.toggleTimeline();
+      else if (this._store?.selectedEventId) this._closePlayer();
     };
   }
 
@@ -435,6 +472,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._list.addEventListener("scroll", () => this._onListScroll(), { passive: true });
 
     this._list.addEventListener("event-selected", (event) => {
+      this._timeline.reveal();
       this._store.selectEvent(event.detail.id);
     });
     this._player.addEventListener("close-player", () => this._closePlayer());
@@ -448,11 +486,13 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._timeline.addEventListener("timeline-seek", ({ detail: { row, seek } }) => {
       this._store.selectEvent(row.id);
       this._pendingSeek = { id: row.id, seek };
+      this._list.focusEvent(row.id);
     });
+    this._timeline.addEventListener("timeline-close", () => this._store.toggleTimeline());
     this._player.addEventListener("playback-position", ({ detail }) => {
       this._timeline.position(detail.id, detail.seconds);
     });
-    this._split = el("div", { class: "split" }, this._list, this._gutter, this._timeline, this._playerPane);
+    this._split = el("div", { class: "split" }, this._timeline, this._list, this._gutter, this._playerPane);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
@@ -514,6 +554,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._layoutSplit = splitFits(this._panelWidth, this._panelHeight);
     this.dataset.layout = this._layoutSplit ? "split" : "overlay";
     if (!this._built) return;
+    this._syncTimeline();
     this._syncGutter();
     if (this._layoutSplit) this._applyPlayerWidth();
   }
@@ -523,9 +564,19 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._gutter.hidden = !this._layoutSplit || this._playerPane.hidden;
   }
 
-  /** The space the two panes share: the panel, less the divider between them. */
+  /** Open or closed is the store's to say; docked or floating is the panel's size. */
+  _syncTimeline() {
+    const placement = timelinePlacement(this._store?.timeline, this._panelWidth, this._panelHeight);
+    if (placement) this.dataset.timeline = placement;
+    else delete this.dataset.timeline;
+    this._timeline.hidden = !placement;
+    // The player's compact chrome is for when the sheet has taken half its screen.
+    this._player.toggleAttribute("timeline", Boolean(placement) && !this._layoutSplit);
+  }
+
+  /** The space the list and player share. */
   get _sharedWidth() {
-    return Math.max(0, this._panelWidth - GUTTER);
+    return sharedWidth(this._panelWidth, this._panelHeight, this._store?.timeline);
   }
 
   /**
@@ -620,7 +671,6 @@ class ReolinkStaminaPanel extends HTMLElement {
   }
 
   _closePlayer() {
-    if (this._store.timeline) this._store.toggleTimeline();
     this._store.selectEvent(null);
   }
 
@@ -641,16 +691,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     }
 
     this._toolbar.store = store;
-    if (store.timeline && !store.selectedEvent?.playable) {
-      const first = store.events.find((row) => row.playable);
-      if (first) store.selectEvent(first.id);
-    }
-    const timeline = store.timeline && Boolean(store.selectedEvent?.playable);
-    this._split.classList.toggle("timeline", timeline);
-    this._timeline.hidden = !timeline;
-    this._player.toggleAttribute("timeline", timeline);
-    this._timeline.update(store, timeline ? store.selectedEvent : null);
-    if (!timeline) this._list.store = store;
+    this._list.store = store;
 
     // Player follows the selection. A selection can disappear when filters change,
     // in which case the player closes rather than showing a clip that is no longer
@@ -658,7 +699,9 @@ class ReolinkStaminaPanel extends HTMLElement {
     const selected = store.selectedEvent;
     if (!selected) this._pendingSeek = null;
     this._playerPane.hidden = !selected;
-    this._syncGutter();
+    this._applyLayout();
+    const ruler = store.timeline ? rulerRow(store.events, selected, this._timeline.row) : null;
+    this._timeline.update(store, ruler, selected?.id);
     this._player.store = store;
     this._player.api = this._api;
     if (selected) {

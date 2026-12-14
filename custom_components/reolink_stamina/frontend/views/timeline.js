@@ -1,9 +1,15 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { SHARED } from "../theme.js";
-import { cameraTrack, recordingAt, timeAt } from "../timeline.js";
+import {
+  ZOOM_MINUTES,
+  cameraTrack,
+  readZoom,
+  recordingAt,
+  saveZoom,
+  timeAt,
+} from "../timeline.js";
 
 const MINUTE = 60000;
-const intervals = [1, 5, 15, 30, 60, 180, 360, 720];
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const styles = `
@@ -38,7 +44,8 @@ class RecordingTimeline extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     adoptStyles(this.shadowRoot, SHARED + styles);
-    this._zoom = 2;
+    this._zoom = readZoom();
+    this._rows = [];
     this._camera = el("select", { "aria-label": "Timeline camera", onchange: () => {
       const row = this._cameras.get(this._camera.value);
       if (row) this._select(row, null);
@@ -66,11 +73,16 @@ class RecordingTimeline extends HTMLElement {
       this._browse(this._center - e.deltaY * (e.deltaMode ? 16 : 1) * this._scale);
     }, { passive: false });
     this._day = el("span");
+    const close = el("button", {
+      class: "icon-btn", title: "Close timeline", "aria-label": "Close timeline",
+      onclick: () => this.dispatchEvent(new CustomEvent("timeline-close")),
+    }, icon("mdi:close"));
+    this._now = el("button", { text: "Now playing", onclick: () => this._follow() });
+    this._latest = el("button", { text: "Latest", onclick: () => this._select(this._rows[0].row, 0) });
     this.shadowRoot.append(
-      el("header", {}, this._camera, this._in, this._out),
+      el("header", {}, this._camera, this._in, this._out, close),
       this._track,
-      el("footer", {}, this._day, el("button", { text: "Now playing", onclick: () => this._follow() }),
-        el("button", { text: "Latest", onclick: () => this._select(this._rows[0].row, 0) })),
+      el("footer", {}, this._day, this._now, this._latest),
     );
     this._resize = new ResizeObserver(() => this._draw());
   }
@@ -81,28 +93,50 @@ class RecordingTimeline extends HTMLElement {
     this._cancel();
   }
 
-  update(store, selected) {
-    if (!selected) {
+  /** The recording the ruler is drawn around, whether or not it is playing. */
+  get row() {
+    return this._selected;
+  }
+
+  /** `row` places the ruler; `playingId` is the selection, which may be nothing at all. */
+  update(store, row, playingId) {
+    if (!row) {
       this._cancel();
       this._selected = null;
+      this._playingId = null;
+      this._rows = [];
+      this._camera.replaceChildren();
+      this._layer.replaceChildren();
+      this._stamp.textContent = this._day.textContent = "";
+      this._track.inert = true;
+      this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
       return;
     }
     this._cameras = new Map();
-    for (const row of store.events) {
-      const key = store.cameraKey(row.entry_id, row.channel);
-      if (row.playable && !this._cameras.has(key)) this._cameras.set(key, row);
+    for (const event of store.events) {
+      const key = store.cameraKey(event.entry_id, event.channel);
+      if (event.playable && !this._cameras.has(key)) this._cameras.set(key, event);
     }
-    this._camera.replaceChildren(...Array.from(this._cameras, ([value, row]) =>
-      el("option", { value, text: row.camera, selected: row.channel === selected.channel && row.entry_id === selected.entry_id })
+    this._camera.replaceChildren(...Array.from(this._cameras, ([value, event]) =>
+      el("option", { value, text: event.camera, selected: event.channel === row.channel && event.entry_id === row.entry_id })
     ));
-    this._rows = cameraTrack(store.events, selected);
+    this._rows = cameraTrack(store.events, row);
     this._track.inert = !this._rows.length;
-    if (this._selected?.id !== selected.id) {
+    if (this._selected?.id !== row.id) {
       this._cancel();
-      this._center = this._playing = Date.parse(selected.start);
+      this._center = this._playing = Date.parse(row.start);
     }
-    this._selected = selected;
+    this._selected = row;
+    this._playingId = playingId;
+    this._now.disabled = playingId !== row.id;
+    this._latest.disabled = !this._rows.length;
     this._draw();
+  }
+
+  /** Forget where the ruler was, so the next update scrolls to the row it is given. */
+  reveal() {
+    this._cancel();
+    this._selected = null;
   }
 
   position(id, seconds) {
@@ -120,10 +154,11 @@ class RecordingTimeline extends HTMLElement {
     if (!this._browsing && this._center !== this._playing) this._follow();
   }
 
-  get _scale() { return intervals[this._zoom] * MINUTE / 120; }
+  get _scale() { return ZOOM_MINUTES[this._zoom] * MINUTE / 120; }
 
   _changeZoom(delta) {
-    this._zoom = Math.max(0, Math.min(intervals.length - 1, this._zoom + delta));
+    this._zoom = Math.max(0, Math.min(ZOOM_MINUTES.length - 1, this._zoom + delta));
+    saveZoom(this._zoom);
     this._draw();
   }
 
@@ -215,7 +250,7 @@ class RecordingTimeline extends HTMLElement {
     let last = -28;
     for (const { start, end, row } of this._rows) {
       if (end < bottom || start > top) continue;
-      const active = row.id === this._selected.id;
+      const active = row.id === this._playingId;
       nodes.push(el("div", { class: active ? "segment active" : "segment",
         style: { top: y(end) + "px", height: Math.max(2, (end - start) / this._scale) + "px" } }));
       const kinds = (row.kinds || row.triggers || []).filter((kind) => kind !== "timer");
@@ -235,7 +270,7 @@ class RecordingTimeline extends HTMLElement {
     this._track.setAttribute("aria-valuenow", Math.min(this._center, this._rows[0].end));
     this._track.setAttribute("aria-valuetext", this._day.textContent + " " + this._stamp.textContent);
     this._in.disabled = this._zoom === 0;
-    this._out.disabled = this._zoom === intervals.length - 1;
+    this._out.disabled = this._zoom === ZOOM_MINUTES.length - 1;
   }
 }
 

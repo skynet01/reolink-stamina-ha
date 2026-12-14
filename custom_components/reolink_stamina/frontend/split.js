@@ -35,6 +35,8 @@ export const PLAYER_MIN = 360;
 export const SPLIT_MIN_WIDTH = 900;
 /** The divider's hit area. Exported so the panel's CSS and its arithmetic cannot disagree. */
 export const GUTTER = 9;
+/** The camera timeline's column when it is docked beside the list. */
+export const TIMELINE_WIDTH = 270;
 
 /** What the player opens at, before anyone has dragged anything. */
 const OPENING_SHARE = 0.46;
@@ -46,6 +48,23 @@ const WIDTH_KEY = "reolink_stamina.player_width";
 /** Whether the panel, at this size, can hold the list and the player side by side. */
 export function splitFits(width, height) {
   return width >= SPLIT_MIN_WIDTH && width >= height;
+}
+
+/**
+ * Where the optional timeline goes: `"docked"` as a column of its own, `"floating"` over the
+ * panel when there is no room for one without squeezing the list or the player, or `null`
+ * while it is closed.
+ */
+export function timelinePlacement(open, width, height) {
+  if (!open) return null;
+  const least = TIMELINE_WIDTH + LIST_MIN + GUTTER + PLAYER_MIN;
+  return splitFits(width, height) && width >= least ? "docked" : "floating";
+}
+
+/** The space the list and player share: the panel, less the divider and any docked timeline. */
+export function sharedWidth(width, height, timelineOpen) {
+  const dock = timelinePlacement(timelineOpen, width, height) === "docked" ? TIMELINE_WIDTH : 0;
+  return Math.max(0, width - GUTTER - dock);
 }
 
 /**
