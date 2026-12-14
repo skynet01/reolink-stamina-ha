@@ -69,27 +69,116 @@ export function coverage(track, continuous) {
 }
 
 /**
- * Detection tags down the ruler. `top` maps an instant to pixels; anything closer than
- * `spacing` to the tag above joins it, and the tag then plays its most significant row.
- * Scheduled footage is not a detection, so it gets no tag. Only rows whose position falls
- * between `min` and `max` are looked at: this runs on every frame of a drag.
+ * Every detection on a track, newest first, as `{time, kind, row, offset, exact}`.
+ *
+ * `row.moments` holds the seconds into the row each kind fired. A kind without them (a cache
+ * written before they were kept, or a flag only the recorder raised) is placed at the row's
+ * start and marked inexact, so the ruler never claims a time it does not know. Scheduled
+ * footage is not a detection, so it gets no hit.
  */
-export function detectionTags(track, top, spacing, min = -Infinity, max = Infinity) {
+export function detectionHits(track) {
+  const hits = [];
+  for (const { start, end, row } of track) {
+    const moments = row.moments || {};
+    const kinds = new Set([...(row.kinds || row.triggers || []), ...Object.keys(moments)]);
+    kinds.delete("timer");
+    for (const kind of kinds) {
+      const known = (moments[kind] || []).filter((offset) => Number.isFinite(offset) && offset >= 0);
+      if (!known.length) hits.push({ time: start, kind, row, offset: 0, exact: false });
+      for (const offset of known) {
+        hits.push({ time: Math.min(start + offset * 1000, end - 1), kind, row, offset, exact: true });
+      }
+    }
+  }
+  return hits.sort((a, b) => b.time - a.time || triggerMeta(a.kind).rank - triggerMeta(b.kind).rank);
+}
+
+/**
+ * Hits grouped into tags down the ruler. `top` maps an instant to pixels; a hit closer than
+ * `spacing` to the first in the tag above joins it, and the tag then leads with its most
+ * significant hit, the earliest of those. `first` and `last` are the pixel span the tag's
+ * hits cover, `pos` its middle. Only hits between `min` and `max` are looked at: this runs
+ * on every frame of a drag.
+ */
+export function detectionTags(hits, top, spacing, min = -Infinity, max = Infinity) {
   const tags = [];
-  for (const { start, row } of track) {
-    const pos = top(start);
+  for (const hit of hits) {
+    const pos = top(hit.time);
     // Newest first, so positions only grow from here.
     if (pos > max) break;
     if (pos < min) continue;
-    const kinds = sortTriggers((row.kinds || row.triggers || []).filter((kind) => kind !== "timer"));
-    if (!kinds.length) continue;
     let tag = tags.at(-1);
-    if (!tag || pos - tag.pos >= spacing) tags.push((tag = { pos, row, kinds: [], hits: [] }));
-    else if (triggerMeta(kinds[0]).rank < triggerMeta(tag.kinds[0]).rank) tag.row = row;
-    tag.hits.push({ start, row });
-    tag.kinds = sortTriggers(new Set([...tag.kinds, ...kinds]));
+    if (!tag || pos - tag.first >= spacing) tags.push((tag = { first: pos, hits: [], kinds: [] }));
+    else if (triggerMeta(hit.kind).rank > triggerMeta(tag.hit.kind).rank) {
+      tag.hits.push(hit);
+      tag.last = pos;
+      continue;
+    }
+    tag.hit = hit;
+    tag.hits.push(hit);
+    tag.last = pos;
+  }
+  for (const tag of tags) {
+    tag.pos = (tag.first + tag.last) / 2;
+    tag.row = tag.hit.row;
+    tag.kinds = sortTriggers(new Set(tag.hits.map((hit) => hit.kind)));
+    tag.exact = tag.hits.every((hit) => hit.exact);
   }
   return tags;
+}
+
+/**
+ * Where each tag's icon goes, as the pixel of its top edge: centred on its instants where it
+ * can be, pushed apart where it cannot, and kept inside `0..height`. The connector drawn
+ * from the bar is what keeps a pushed icon pointing at its time. Holds only for as many
+ * tags as fit; `layoutTags` makes sure that is all it is given.
+ */
+export function placeTags(positions, size, height, gap = 2) {
+  const tops = positions.map((pos) => pos - size / 2);
+  for (let i = 0; i < tops.length; i++) {
+    tops[i] = Math.max(tops[i], gap, i ? tops[i - 1] + size + gap : -Infinity);
+  }
+  for (let i = tops.length - 1; i >= 0; i--) {
+    tops[i] = Math.min(tops[i], height - size - gap, i < tops.length - 1 ? tops[i + 1] - size - gap : Infinity);
+  }
+  return tops;
+}
+
+/**
+ * The tags to draw in a view `height` pixels tall, each with its `top`. Hits closer than
+ * `spacing` share a tag; where even that leaves more tags than the column can stack, the
+ * spacing widens until they fit, so a busy stretch on a short screen becomes fewer, fuller
+ * tags rather than icons piled on each other or pushed out of view.
+ */
+export function layoutTags(hits, top, { size, height, spacing = size + 2, gap = 2 }) {
+  const room = Math.max(1, Math.floor((height - gap) / (size + gap)));
+  let tags;
+  for (let wide = spacing; ; wide *= 2) {
+    tags = detectionTags(hits, top, wide, -size, height + size)
+      .filter((tag) => tag.pos >= -size / 2 && tag.pos <= height + size / 2);
+    if (tags.length <= room || wide > height * 4) break;
+  }
+  tags = tags.slice(0, room);
+  const tops = placeTags(tags.map((tag) => tag.pos), size, height, gap);
+  tags.forEach((tag, i) => (tag.top = tops[i]));
+  return tags;
+}
+
+/** The configured pre-roll for a row in seconds, or a few seconds where it has none. */
+export function leadFor(row) {
+  const seconds = typeof row.pre_roll === "number" ? row.pre_roll : row.pre_roll?.seconds;
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 30) : 3;
+}
+
+/**
+ * Where to open a hit's recording, in seconds into it, or `null` to leave it to the player.
+ * A known instant opens just before itself, by the row's pre-roll, every time: asking the
+ * player to find it again would hang on a second history lookup that can come back empty.
+ * A hit whose time is not known opens the recording from where it always did.
+ */
+export function hitSeek(hit) {
+  if (!hit.exact) return hit.row.all_recordings ? 0 : null;
+  return Math.max(0, Math.floor(hit.offset - leadFor(hit.row)));
 }
 
 export function timeAt(center, pixelsBelow, msPerPixel) {

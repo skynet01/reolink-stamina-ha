@@ -377,12 +377,17 @@ async def _async_classify(
         if window_start is None or window_end is None:
             continue
         counts: dict[str, int] = {}
+        # When each one fired, in whole seconds into the recording. Read here anyway for the
+        # counts, so keeping them costs no query; the timeline places its icons by them.
+        offsets: dict[str, list[int]] = {}
         for at, kind in moments:
             if at is not None and window_start <= at < window_end:
                 counts[kind] = counts.get(kind, 0) + 1
+                offsets.setdefault(kind, []).append(int((at - window_start).total_seconds()))
         if counts:
             data["kinds"] = sorted(counts)
             data["counts"] = counts
+            data["moments"] = {kind: sorted(seconds) for kind, seconds in sorted(offsets.items())}
 
 
 async def async_search_day(
@@ -734,6 +739,10 @@ def build_events(
                 # Per kind, how many times it fired. The recorder says a segment carried a
                 # person, never that it carried three.
                 "counts": file.get("counts") or {},
+                # Per kind, the seconds into the row each detection began. Empty where the
+                # times are not known: a cache written before they were kept, or kinds the
+                # recorder flagged that no sensor reported.
+                "moments": file.get("moments") or {},
                 "size": file.get("size") or 0,
                 # False when `size` describes the parent recording, not this row.
                 "size_is_exact": whole_file,

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { cameraTrack, coverage, detectionTags, readZoom, recordingAt, rulerRow, saveZoom, timeAt } from "../../custom_components/reolink_stamina/frontend/timeline.js";
+import {
+  cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, placeTags, readZoom,
+  recordingAt, rulerRow, saveZoom, timeAt,
+} from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
 import { PlaybackSource } from "../../custom_components/reolink_stamina/frontend/playback/source.js";
 
@@ -39,13 +42,65 @@ const tagged = [
   span(270, 280, { id: "d", triggers: [] }),
   span(100, 110, { id: "e", triggers: ["vehicle"] }),
 ];
-const tags = detectionTags(tagged, (start) => 400 - start / 1000, 24);
-assert.deepEqual(tags.map((tag) => [tag.pos, tag.kinds, tag.row.id, tag.hits.length]),
-  [[100, ["person", "motion"], "c", 2], [300, ["vehicle"], "e", 1]]);
+const px = (time) => 400 - time / 1000;
+const tags = detectionTags(detectionHits(tagged), px, 24);
+assert.deepEqual(tags.map((tag) => [tag.first, tag.kinds, tag.row.id, tag.hits.length, tag.exact]),
+  [[100, ["person", "motion"], "c", 2, false], [300, ["vehicle"], "e", 1, false]]);
 
-// Only tags starting near the view are grouped at all.
-assert.deepEqual(detectionTags(tagged, (start) => 400 - start / 1000, 24, 110, 200)
+// Only hits near the view are grouped at all.
+assert.deepEqual(detectionTags(detectionHits(tagged), px, 24, 110, 200)
   .map((tag) => [tag.row.id, tag.hits.length]), [["c", 1]]);
+
+// Known instants are placed where they happened; a kind without one falls back to the
+// row's start and says so. Times past the end of the row are held inside it.
+const timed = span(600, 900, {
+  id: "t", kinds: ["person", "animal", "vehicle", "timer"], moments: { person: [200, 12], animal: [40], timer: [5] },
+});
+const hits = detectionHits([timed, span(100, 400, { id: "old", kinds: ["person"], counts: { person: 2 } })]);
+assert.deepEqual(hits.map((hit) => [hit.row.id, hit.kind, hit.time / 1000, hit.exact]), [
+  ["t", "person", 800, true], ["t", "animal", 640, true], ["t", "person", 612, true],
+  ["t", "vehicle", 600, false], ["old", "person", 100, false],
+]);
+assert.equal(detectionHits([span(0, 10, { kinds: ["person"], moments: { person: [99] } })])[0].time, 9999);
+
+// A group leads with its most significant hit, and the earliest of those.
+const crowd = detectionTags(hits.slice(0, 4), (time) => (900000 - time) / 5000, 24);
+assert.deepEqual(crowd.map((tag) => [tag.hits.length, tag.hit.kind, tag.hit.time / 1000, tag.kinds]), [
+  [1, "person", 800, ["person"]], [3, "person", 612, ["person", "vehicle", "animal"]],
+]);
+assert.equal(crowd[1].pos, (crowd[1].first + crowd[1].last) / 2);
+assert.equal(crowd[1].exact, false, "one fallback in the group makes the whole tag approximate");
+
+// Icons never overlap and never leave the column, however crowded the instants.
+assert.deepEqual(placeTags([30, 80], 22, 200), [19, 69], "centred on their instants where there is room");
+const tops = placeTags([5, 6, 7, 95, 100], 22, 130);
+assert.deepEqual(tops, [2, 26, 50, 82, 106]);
+for (let i = 1; i < tops.length; i++) assert.ok(tops[i] - tops[i - 1] >= 24, `tag ${i} overlaps`);
+assert.ok(tops[0] >= 2 && tops.at(-1) <= 130 - 22 - 2);
+
+// A short screen with a busy stretch gets fewer, fuller tags, all of them inside it.
+const busy = detectionHits(Array.from({ length: 40 }, (_, i) =>
+  span(i * 60, i * 60 + 60, { id: "r" + i, kinds: ["person"], moments: { person: [10, 30, 50] } })));
+const short = layoutTags(busy, (time) => (2400000 - time) / 20000, { size: 22, height: 120 });
+assert.ok(short.length <= 4, `${short.length} tags in 120px`);
+assert.equal(short.reduce((sum, tag) => sum + tag.hits.length, 0), 120, "every instant is still in a tag");
+for (const tag of short) assert.ok(tag.top >= 2 && tag.top <= 120 - 24, `top ${tag.top} is out of view`);
+for (let i = 1; i < short.length; i++) assert.ok(short[i].top - short[i - 1].top >= 24);
+assert.deepEqual(layoutTags(busy, (time) => (2400000 - time) / 12000, { size: 22, height: 0 }).length, 1);
+
+// Opening a hit: a known instant always opens by its own pre-roll, the first in a clip too,
+// so it never depends on the player finding the detection again.
+const clip = { id: "clip", kinds: ["person"], moments: { person: [4, 61] }, pre_roll: { seconds: 5, exact: true } };
+const [later, opening] = detectionHits([{ start: 0, end: 90000, row: clip }]);
+assert.equal(hitSeek(opening), 0);
+assert.equal(hitSeek(later), 56, "a later detection in the same clip is sought, tooltip or not");
+assert.equal(hitSeek({ ...opening, offset: 178 }), 173, "the first detection, minutes into its row");
+assert.equal(hitSeek({ ...later, row: { ...clip, all_recordings: true } }), 56);
+assert.equal(hitSeek({ ...later, exact: false }), null);
+assert.equal(hitSeek({ ...later, exact: false, row: { ...clip, all_recordings: true } }), 0);
+assert.equal(leadFor({ pre_roll: 7 }), 7);
+assert.equal(leadFor({}), 3);
+assert.equal(leadFor({ pre_roll: { seconds: 0 } }), 3);
 
 // With nothing picked, the ruler borrows a row without selecting it, and then holds still.
 const dead = { ...next, id: "dead", playable: false };

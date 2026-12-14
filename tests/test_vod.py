@@ -733,6 +733,8 @@ async def test_the_sensors_classify_a_recording_the_nvr_left_untagged(hass) -> N
     assert files[0]["triggers"] == [], "the recorder tagged it as nothing"
     assert files[0]["kinds"] == ["animal", "person"]
     assert files[0]["counts"] == {"person": 2, "animal": 1}
+    # The instants the counts were read from are kept, as seconds into the recording.
+    assert files[0]["moments"] == {"animal": [302], "person": [38, 90]}
 
 
 async def test_a_detection_saves_a_segment_the_nvr_would_have_had_discarded(hass) -> None:
@@ -795,6 +797,7 @@ def test_an_event_prefers_the_sensors_and_falls_back_to_the_recorder() -> None:
     detected = serialize_file(_file(9, 0, triggers=VOD_trigger.MOTION))
     detected["kinds"] = ["person"]
     detected["counts"] = {"person": 3}
+    detected["moments"] = {"person": [4, 61, 200]}
     recorder_only = serialize_file(_file(10, 0, triggers=VOD_trigger.VEHICLE))
 
     events = build_events(
@@ -812,6 +815,8 @@ def test_an_event_prefers_the_sensors_and_falls_back_to_the_recorder() -> None:
     assert by_start["09:00"]["kinds"] == ["person"], "the sensors outrank the recorder's 'motion'"
     assert by_start["09:00"]["counts"] == {"person": 3}
     assert by_start["10:00"]["kinds"] == ["vehicle"], "no detections, so the recorder decides"
+    assert by_start["09:00"]["moments"] == {"person": [4, 61, 200]}
+    assert by_start["10:00"]["moments"] == {}, "no times known, which the timeline shows as such"
 
 
 def test_a_scheduled_recording_stays_scheduled_even_once_someone_walks_into_it() -> None:
