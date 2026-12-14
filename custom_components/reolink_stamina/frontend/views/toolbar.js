@@ -22,6 +22,7 @@ const STYLES = /* css */ `
 :host { display: block; position: relative; z-index: 3; }
 
 .bar {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -111,8 +112,7 @@ const STYLES = /* css */ `
   animation: rv-enter 140ms var(--rv-ease) both;
 }
 .pop[hidden] { display: none; }
-/* Capped so a long camera name is cut short instead of pushing Only off a phone. */
-.pop--right { left: auto; right: 0; max-width: min(340px, calc(100vw - 24px)); }
+.pop--right { left: auto; right: 0; }
 .anchor { position: relative; }
 /* An open popover lifts its anchor too, so nothing in a following row can cover it
    whatever stacking context that row happens to create. */
@@ -162,7 +162,17 @@ const STYLES = /* css */ `
 
 /* ----------------------------------------------------------------- cameras */
 
-.cams { max-height: 320px; }
+/*
+ * The camera list hangs off the whole bar rather than off its button, which wraps to either
+ * side on a narrow panel. The bar is as wide as the panel, whatever Home Assistant's sidebar
+ * leaves it. With no positioned anchor, the list still starts just under the button.
+ */
+.anchor--cams { position: static; }
+.anchor--cams .pop { top: auto; margin-top: 6px; right: 10px; max-width: min(340px, calc(100% - 20px)); }
+/* Tight enough that both buttons share a line; they wrap where even that does not fit. */
+.pop__foot .btn { white-space: nowrap; padding-inline: 10px; }
+/* Gives up rows on a short screen, so the two buttons under them stay on it. */
+.cams { max-height: clamp(96px, 100dvh - 320px, 320px); }
 .cams__group { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--rv-text-dim); padding: 10px 6px 4px; }
 .cam {
   display: flex;
@@ -195,7 +205,7 @@ const STYLES = /* css */ `
 .check[data-state="off"] .icon { display: none; }
 .check .icon { --mdc-icon-size: 13px; width: 13px; height: 13px; }
 .pop__foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rv-line); display: flex;
-  justify-content: space-between; gap: 8px; }
+  justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 
 /*
  * On a phone the toolbar gives its height back to the list.
@@ -392,7 +402,7 @@ export class StaminaToolbar extends HTMLElement {
     );
 
     this._camsPop = el("div", { class: "pop pop--right", hidden: true });
-    const camsAnchor = el("div", { class: "anchor" }, this._camsBtn, this._camsPop);
+    const camsAnchor = el("div", { class: "anchor anchor--cams" }, this._camsBtn, this._camsPop);
 
     this._timeline = el("button", {
       class: "preset",
