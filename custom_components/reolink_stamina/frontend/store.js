@@ -170,6 +170,44 @@ export class StaminaStore extends EventTarget {
     this._afterSelectionChange();
   }
 
+  /** Just this one, whichever device it is on. */
+  selectOnlyCamera(entryId, channel) {
+    this.cameras = [{ entry_id: entryId, channel }];
+    this._switchCameras();
+  }
+
+  selectAllCameras() {
+    this._selectAllCameras();
+    this._switchCameras();
+  }
+
+  get allCamerasSelected() {
+    return this.usableDevices.every((device) =>
+      device.cameras.every(
+        (camera) => !camera.can_playback || this.isCameraSelected(device.entry_id, camera.channel)
+      )
+    );
+  }
+
+  /**
+   * Change cameras in one step. Unlike ticking boxes there is nothing more to wait for, so
+   * the old cameras' rows go now and the old subscription is replaced without the debounce,
+   * during which its patches would have put them back.
+   */
+  _switchCameras() {
+    for (const [key, bucket] of this.buckets) {
+      if (!this.isCameraSelected(bucket.entry_id, bucket.channel)) this.buckets.delete(key);
+    }
+    this._eventsCache = null;
+    // A clip that left the list must not reopen by itself when its camera returns.
+    if (!this.selectedEvent) this.selectedEventId = null;
+    this._persist();
+    clearTimeout(this._resubscribeTimer);
+    this._resubscribeTimer = null;
+    this._resubscribe();
+    this._emit();
+  }
+
   toggleDevice(entryId) {
     const device = this.devices.find((item) => item.entry_id === entryId);
     if (!device) return;
