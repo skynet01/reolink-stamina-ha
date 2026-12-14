@@ -382,6 +382,11 @@ export class StaminaToolbar extends HTMLElement {
     this._camsPop = el("div", { class: "pop pop--right", hidden: true });
     const camsAnchor = el("div", { class: "anchor" }, this._camsBtn, this._camsPop);
 
+    this._recordings = el("button", {
+      class: "preset",
+      text: "All recordings",
+      onclick: () => store.toggleRecordings(),
+    });
     const line1 = el(
       "div",
       { class: "line" },
@@ -389,6 +394,7 @@ export class StaminaToolbar extends HTMLElement {
       dateAnchor,
       this._next,
       presetsWrap,
+      this._recordings,
       el("div", { class: "spacer" }),
       this._fresh,
       this._refresh,
@@ -400,7 +406,7 @@ export class StaminaToolbar extends HTMLElement {
     this._filters = el("div", { class: "line row--tight" });
     this._unusualHost = el("span", { class: "row--tight" });
     this._hiddenNote = el("div", { class: "hidden-note" });
-    const line2 = el(
+    this._filterRow = el(
       "div",
       { class: "collapse collapse--filters" },
       el(
@@ -417,7 +423,7 @@ export class StaminaToolbar extends HTMLElement {
       )
     );
 
-    this.shadowRoot.append(el("div", { class: "bar" }, line1, line2));
+    this.shadowRoot.append(el("div", { class: "bar" }, line1, this._filterRow));
     this._built = true;
   }
 
@@ -427,6 +433,9 @@ export class StaminaToolbar extends HTMLElement {
     // Nothing learned means nothing to show, and for one camera the picker already offers it
     // against the same data.
     this._learned.hidden = !store.relevanceEnabled || store.cameras.length < 2;
+
+    this._recordings.setAttribute("aria-pressed", String(store.allRecordings));
+    this._filterRow.style.display = store.allRecordings ? "none" : "";
 
     // Date label
     this._dateLabel.textContent = store.isSingleDay

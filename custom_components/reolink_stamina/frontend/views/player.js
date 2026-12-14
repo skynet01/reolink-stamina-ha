@@ -346,6 +346,11 @@ export class EventPlayer extends HTMLElement {
       if (this._event?.id !== event.id) return;
       this._detections = result.detections || [];
       this._lead = result.lead ?? 0;
+      if (event.all_recordings) {
+        this._source.open({ seek: 0 });
+        this._renderChrome();
+        return;
+      }
       this._clip = this._clipWindow(event, result);
 
       // Prefer a detection matching what the row is labelled with; fall back to the
@@ -706,6 +711,7 @@ export class EventPlayer extends HTMLElement {
       // The day the row is filed under, which is the day the recorder is searched by: the
       // search clips a recording to the day it was asked about, so the two always agree.
       date: event.start.slice(0, 10),
+      allRecordings: event.all_recordings,
       filename: file.name,
     });
     if (answer?.status !== "gone") return false;

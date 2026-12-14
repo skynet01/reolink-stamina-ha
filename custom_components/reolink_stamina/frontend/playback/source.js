@@ -203,6 +203,7 @@ export class PlaybackSource {
       entryId: this._event.entry_id,
       channel: this._event.channel,
       stream: this._stream,
+      allRecordings: this._event.all_recordings,
       filename: file.name,
       // The recording's start, not this row's: a long recording holds several rows.
       startId: file.file_start_id || file.start_id,

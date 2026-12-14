@@ -46,6 +46,7 @@ export class StaminaStore extends EventTarget {
 
     /** Enabled filter group ids. Detections only until the user says otherwise. */
     this.filters = new Set(DEFAULT_FILTERS);
+    this.allRecordings = false;
 
     /** @type {Map<string, object>} keyed by `entry|channel|date` */
     this.buckets = new Map();
@@ -309,6 +310,15 @@ export class StaminaStore extends EventTarget {
 
   // -------------------------------------------------------------------- filters
 
+  toggleRecordings() {
+    this.allRecordings = !this.allRecordings;
+    this.buckets.clear();
+    this.selectedEventId = null;
+    this._persist();
+    this._resubscribe();
+    this._emit();
+  }
+
   toggleFilter(id) {
     if (this.filters.has(id)) this.filters.delete(id);
     else this.filters.add(id);
@@ -371,7 +381,7 @@ export class StaminaStore extends EventTarget {
     }));
 
     const eventsPromise = this.api.subscribeEvents(
-      { targets, startDate: this.startDate, endDate: this.endDate, force },
+      { targets, startDate: this.startDate, endDate: this.endDate, allRecordings: this.allRecordings, force },
       (message) => {
         if (generation !== this._generation) return;
         this._onEventsMessage(message);
@@ -614,6 +624,10 @@ export class StaminaStore extends EventTarget {
     const all = [];
     for (const bucket of this.buckets.values()) {
       for (const event of bucket.events || []) {
+        if (this.allRecordings) {
+          all.push(event);
+          continue;
+        }
         const kinds = this.eventKinds(event);
         if (kinds.length === 0) {
           // Nothing detected and nothing tagged: continuous recording, which real devices
@@ -629,7 +643,7 @@ export class StaminaStore extends EventTarget {
     all.sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
     // Last, so it narrows what the other filters left rather than competing with them:
     // "unusual" is a judgement about a row, not another kind of thing to show.
-    if (this.unusualOnly && this.relevanceEnabled) {
+    if (!this.allRecordings && this.unusualOnly && this.relevanceEnabled) {
       return all.filter((event) => this.isUnusual(event));
     }
     return all;
@@ -790,6 +804,7 @@ export class StaminaStore extends EventTarget {
           endDate: this.endDate,
           rangePreset: this.rangePreset,
           filters: [...this.filters],
+          allRecordings: this.allRecordings,
           setupDone: this.setupDone,
           seenVersion: this.seenVersion,
         })
@@ -817,6 +832,7 @@ export class StaminaStore extends EventTarget {
       this.filters = new Set(saved.filters);
       this._restoredFilters = true;
     }
+    this.allRecordings = saved.allRecordings === true;
     this.setupDone = Boolean(saved.setupDone);
 
     // Restore the range only if it is still searchable; otherwise fall back to today.
