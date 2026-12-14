@@ -456,6 +456,7 @@ class RecordingTimeline extends HTMLElement {
     this._tags.get(this._popKey)?.node.setAttribute("aria-expanded", "false");
     this._popKey = null;
     this._pinned = false;
+    this._unlift();
     this._pop.hidden = true;
     this._pop.replaceChildren();
   }
@@ -491,17 +492,55 @@ class RecordingTimeline extends HTMLElement {
     document.addEventListener("pointerdown", this._outside, true);
     node.setAttribute("aria-expanded", "true");
     this._pop.hidden = false;
-    // Under the tag where it fits, over it where it does not, and never out of the column:
-    // a long list scrolls inside it instead.
+    this._place(tag);
+  }
+
+  /**
+   * Under the tag where it fits in the column, over it where it does not. A track too short
+   * for either (a phone held sideways) lifts the list out of the column into the top layer,
+   * beside the tag in whichever direction the window has more room, so it never covers the
+   * tag that has to be tapped again to play. A long list scrolls inside it either way.
+   */
+  _place(tag) {
+    const pop = this._pop;
+    // Its whole list, measured in place: redrawn every second while playing, and hiding it
+    // to measure would throw away how far it has been scrolled.
+    const size = Math.min(280, pop.scrollHeight + 2);
     const height = this._track.clientHeight;
-    this._pop.style.maxHeight = Math.max(40, Math.min(280, height - 8)) + "px";
-    const size = this._pop.offsetHeight;
     const below = tag.top + CHIP + 4;
     const above = tag.top - size - 4;
-    const top = below + size <= height - 4 ? below
-      : above >= 4 ? above
-      : Math.max(4, Math.min(height - size - 4, below));
-    this._pop.style.top = top + "px";
+    const inside = below + size <= height - 4 ? below : above >= 4 ? above : null;
+    if (inside !== null || !pop.showPopover) this._unlift();
+    if (inside !== null) Object.assign(pop.style, { maxHeight: "280px", top: inside + "px" });
+    else if (!pop.showPopover) {
+      pop.style.maxHeight = Math.max(40, height - 8) + "px";
+      pop.style.top = Math.max(4, Math.min(height - pop.offsetHeight - 4, below)) + "px";
+    } else {
+      const box = this._track.getBoundingClientRect();
+      const tagTop = box.top + tag.top;
+      const view = window.visualViewport?.height || window.innerHeight;
+      const roomAbove = tagTop - 8;
+      const roomBelow = view - (tagTop + CHIP) - 8;
+      const up = size <= roomAbove || (size > roomBelow && roomAbove >= roomBelow);
+      const fit = Math.max(40, Math.min(size, up ? roomAbove : roomBelow));
+      if (!this._lifted) pop.setAttribute("popover", "manual");
+      Object.assign(pop.style, {
+        position: "fixed", margin: "0", right: "auto", bottom: "auto",
+        left: box.left + 4 + "px", width: Math.min(240, box.width - 8) + "px",
+        maxHeight: fit + "px", top: (up ? tagTop - 4 - fit : tagTop + CHIP + 4) + "px",
+      });
+      if (!this._lifted) pop.showPopover();
+      this._lifted = true;
+    }
+  }
+
+  /** Back into the column. */
+  _unlift() {
+    if (!this._lifted) return;
+    this._lifted = false;
+    if (this._pop.matches(":popover-open")) this._pop.hidePopover();
+    this._pop.removeAttribute("popover");
+    for (const name of ["position", "margin", "right", "bottom", "left", "width"]) this._pop.style.removeProperty(name);
   }
 
   _draw() {
