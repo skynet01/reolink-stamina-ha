@@ -1,8 +1,11 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { SHARED } from "../theme.js";
+import { triggerMeta } from "../format.js";
 import {
   ZOOM_MINUTES,
   cameraTrack,
+  coverage,
+  detectionTags,
   readZoom,
   recordingAt,
   saveZoom,
@@ -14,29 +17,44 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-d
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const styles = `
 :host { display:flex; flex-direction:column; min-height:0; min-width:0;
-  background:var(--rv-surface); }
+  background:var(--rv-surface); container-type:inline-size; }
 :host([hidden]) { display:none; }
-header { display:flex; align-items:center; gap:4px; padding:4px 8px; border-bottom:1px solid var(--rv-line); }
-select { flex:1; min-width:0; color:inherit; background:var(--rv-surface); border:0; font:inherit; }
+header { display:flex; align-items:center; gap:2px; padding:2px 4px; border-bottom:1px solid var(--rv-line); }
+select { flex:1; min-width:0; color:inherit; background:var(--rv-surface); border:0; font:inherit;
+  text-overflow:ellipsis; }
 .track { flex:1; min-height:0; position:relative; overflow:hidden; touch-action:none;
-  cursor:grab; user-select:none; font:12px ui-monospace,monospace; }
+  cursor:grab; user-select:none; font:11px ui-monospace,monospace; }
 .track:active { cursor:grabbing; }
-.tick,.segment,.needle,.label { position:absolute; }
+.tick,.segment,.needle,.tag { position:absolute; }
 .tick { left:0; right:0; border-top:1px solid var(--rv-line); }
 .tick::before { content:""; position:absolute; width:4px; top:0; height:120px;
   background:repeating-linear-gradient(to bottom,var(--rv-text-dim) 0 1px,transparent 1px 10px); opacity:.5; }
-.tick span { position:absolute; top:-8px; left:10px; background:var(--rv-surface); color:var(--rv-text-dim); }
-.segment { left:72px; width:10px; background:color-mix(in srgb,var(--rv-accent) 42%,transparent); }
-.active { background:var(--rv-accent); }
-.label { left:92px; right:4px; padding:4px 6px; border-radius:6px; background:var(--rv-surface-sunken);
-  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; font-size:12px; cursor:pointer; }
-.label { text-transform: capitalize; }
-.label:hover { color:var(--rv-accent); }
+.tick span { position:absolute; top:-7px; left:7px; background:var(--rv-surface); color:var(--rv-text-dim); }
+.segment { left:64px; width:14px; border-radius:3px;
+  background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
+.segment.active { background:var(--rv-accent); }
+.tag { left:82px; display:flex; gap:2px; padding:0; border-radius:var(--rv-radius-pill); }
+.tag .chip { width:22px; height:22px; padding:0; justify-content:center; font-size:10px; }
+.tag .icon { --mdc-icon-size:15px; width:15px; height:15px; }
+.tag.active .chip { box-shadow:inset 0 0 0 1.5px currentColor; }
 .needle { top:50%; left:0; right:0; border-top:2px solid #dc3131; pointer-events:none; }
-.needle span { position:absolute; transform:translateY(-50%); padding:4px 7px; background:#c62828; color:white; border-radius:4px; }
+.needle span { position:absolute; transform:translateY(-50%); padding:3px 4px; background:#c62828;
+  color:white; border-radius:4px; text-align:center; }
+.needle span[data-gap]::after { content:"Gap"; display:block; }
 footer { display:flex; justify-content:space-between; align-items:center; padding:5px 10px;
   border-top:1px solid var(--rv-line); font-size:13px; color:var(--rv-text-dim); }
-footer button { color:var(--rv-accent); padding:6px; }
+footer button { color:var(--rv-accent); padding:6px; white-space:nowrap; }
+/* The narrow column: the camera and close share a row, zoom takes the next. */
+@container (max-width: 230px) {
+  header { flex-wrap:wrap; justify-content:center; }
+  header select { flex-basis:calc(100% - 34px); }
+  header .icon-btn { width:32px; height:32px; }
+  header .close { order:1; }
+  header .zoom { order:2; }
+  footer { flex-wrap:wrap; justify-content:space-around; padding:3px 4px; font-size:12px; }
+  footer span { flex-basis:100%; text-align:center; }
+  footer button { padding:4px 2px; }
+}
 `;
 
 class RecordingTimeline extends HTMLElement {
@@ -46,12 +64,13 @@ class RecordingTimeline extends HTMLElement {
     adoptStyles(this.shadowRoot, SHARED + styles);
     this._zoom = readZoom();
     this._rows = [];
+    this._blocks = [];
     this._camera = el("select", { "aria-label": "Timeline camera", onchange: () => {
       const row = this._cameras.get(this._camera.value);
       if (row) this._select(row, null);
     } });
     const zoom = (delta, title, name) => el("button", {
-      class: "icon-btn", title, "aria-label": title,
+      class: "icon-btn zoom", title, "aria-label": title,
       onclick: () => this._changeZoom(delta),
     }, icon(name));
     this._in = zoom(-1, "Zoom in", "mdi:magnify-plus-outline");
@@ -74,7 +93,7 @@ class RecordingTimeline extends HTMLElement {
     }, { passive: false });
     this._day = el("span");
     const close = el("button", {
-      class: "icon-btn", title: "Close timeline", "aria-label": "Close timeline",
+      class: "icon-btn close", title: "Close timeline", "aria-label": "Close timeline",
       onclick: () => this.dispatchEvent(new CustomEvent("timeline-close")),
     }, icon("mdi:close"));
     this._now = el("button", { text: "Now playing", onclick: () => this._follow() });
@@ -105,7 +124,10 @@ class RecordingTimeline extends HTMLElement {
       this._selected = null;
       this._playingId = null;
       this._rows = [];
+      this._blocks = [];
       this._camera.replaceChildren();
+      this._camera.title = "";
+      this._stamp.removeAttribute("data-gap");
       this._layer.replaceChildren();
       this._stamp.textContent = this._day.textContent = "";
       this._track.inert = true;
@@ -120,7 +142,10 @@ class RecordingTimeline extends HTMLElement {
     this._camera.replaceChildren(...Array.from(this._cameras, ([value, event]) =>
       el("option", { value, text: event.camera, selected: event.channel === row.channel && event.entry_id === row.entry_id })
     ));
+    this._camera.title = row.camera;
     this._rows = cameraTrack(store.events, row);
+    this._continuous = store.allRecordings;
+    this._blocks = coverage(this._rows, this._continuous);
     this._track.inert = !this._rows.length;
     if (this._selected?.id !== row.id) {
       this._cancel();
@@ -247,28 +272,47 @@ class RecordingTimeline extends HTMLElement {
       nodes.push(el("div", { class: "tick", style: { top: y(t) + "px" } },
         el("span", { text: clock.format(t) })));
     }
-    let last = -28;
-    for (const { start, end, row } of this._rows) {
-      if (end < bottom || start > top) continue;
-      const active = row.id === this._playingId;
-      nodes.push(el("div", { class: active ? "segment active" : "segment",
-        style: { top: y(end) + "px", height: Math.max(2, (end - start) / this._scale) + "px" } }));
-      const kinds = (row.kinds || row.triggers || []).filter((kind) => kind !== "timer");
-      const pos = y(start) - 26;
-      if (!kinds.length || pos < last + 27 || pos > height) continue;
-      last = pos;
-      nodes.push(el("button", { class: "label", style: { top: pos + "px" },
-        text: kinds.join(", "), title: clock.format(start),
-        onclick: () => this._select(row, row.all_recordings ? 0 : null) }));
+    // Events keep a hairline between them; continuous footage runs on unbroken.
+    const inset = this._continuous ? 0 : 1;
+    const bar = (start, end, name) => {
+      if (end < bottom || start > top) return;
+      const size = (end - start) / this._scale;
+      const trim = size > 4 ? inset : 0;
+      nodes.push(el("div", { class: name,
+        style: { top: y(end) + trim + "px", height: Math.max(2, size - 2 * trim) + "px" } }));
+    };
+    for (const { start, end } of this._blocks) bar(start, end, "segment");
+    const playing = this._rows.find(({ row }) => row.id === this._playingId);
+    if (playing) bar(playing.start, playing.end, "segment active");
+
+    // A tag sits just above the instant its event began.
+    const tags = detectionTags(this._rows, (time) => y(time) - 22, 24, -46, height + 24);
+    for (const { pos, row, kinds, hits } of tags) {
+      if (pos < -22 || pos > height) continue;
+      const names = kinds.map((kind) => triggerMeta(kind).label).join(", ");
+      const label = `${names} at ${hits.map((hit) => clock.format(hit.start)).join(", ")}`;
+      const shown = kinds.length > 3 ? kinds.slice(0, 2) : kinds;
+      const active = hits.some((hit) => hit.row.id === this._playingId);
+      nodes.push(el("button", {
+        class: active ? "tag active" : "tag", style: { top: pos + "px" },
+        title: label, "aria-label": label,
+        onclick: () => this._select(row, row.all_recordings ? 0 : null),
+      },
+        ...shown.map((kind) => el("span", { class: "chip", dataset: { tone: triggerMeta(kind).tone } },
+          icon(triggerMeta(kind).icon))),
+        kinds.length > shown.length &&
+          el("span", { class: "chip", text: "+" + (kinds.length - shown.length) })));
     }
     this._layer.replaceChildren(...nodes);
     const stamp = new Date(this._center).toTimeString().slice(0, 8);
-    this._stamp.textContent = recordingAt(this._rows, this._center) ? stamp : stamp + " · Gap";
+    const gap = !recordingAt(this._rows, this._center);
+    this._stamp.textContent = stamp;
+    this._stamp.toggleAttribute("data-gap", gap);
     this._day.textContent = date.format(this._center);
     this._track.setAttribute("aria-valuemin", this._rows.at(-1).start);
     this._track.setAttribute("aria-valuemax", this._rows[0].end);
     this._track.setAttribute("aria-valuenow", Math.min(this._center, this._rows[0].end));
-    this._track.setAttribute("aria-valuetext", this._day.textContent + " " + this._stamp.textContent);
+    this._track.setAttribute("aria-valuetext", this._day.textContent + " " + stamp + (gap ? ", gap" : ""));
     this._in.disabled = this._zoom === 0;
     this._out.disabled = this._zoom === ZOOM_MINUTES.length - 1;
   }

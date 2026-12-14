@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cameraTrack, readZoom, recordingAt, rulerRow, saveZoom, timeAt } from "../../custom_components/reolink_stamina/frontend/timeline.js";
+import { cameraTrack, coverage, detectionTags, readZoom, recordingAt, rulerRow, saveZoom, timeAt } from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
 import { PlaybackSource } from "../../custom_components/reolink_stamina/frontend/playback/source.js";
 
@@ -19,6 +19,33 @@ assert.equal(recordingAt(track, boundary).row, next);
 assert.equal(recordingAt(track, timeAt(boundary, 15, 1000)).row, row);
 assert.equal(recordingAt(track, boundary - 300001), undefined);
 assert.equal(recordingAt(track, Date.parse(next.end)), undefined);
+
+// Height is duration: events stay apart, continuous footage joins up, real gaps survive.
+const span = (start, end, extra = {}) => ({ start: start * 1000, end: end * 1000, row: { ...row, ...extra } });
+const spans = [span(900, 960), span(600, 660), span(540, 600), span(480, 539), span(100, 160)];
+assert.deepEqual(coverage(spans, false).length, 5);
+assert.deepEqual(coverage(spans, true).map((b) => [b.start / 1000, b.end / 1000]),
+  [[900, 960], [540, 660], [480, 539], [100, 160]]);
+// What is painted is what can be seeked: even a one-second hole stays a hole.
+assert.equal(recordingAt(spans, 539500), undefined);
+assert.equal(coverage([span(50, 70), span(40, 60)], true).length, 1);
+assert.equal(spans[1].start, 600000); // the track itself is left alone
+
+// Tags carry detections only, and crowding merges them rather than dropping any.
+const tagged = [
+  span(300, 310, { id: "a", triggers: ["motion"] }),
+  span(290, 300, { id: "b", triggers: ["timer"] }),
+  span(280, 290, { id: "c", triggers: ["person", "timer"] }),
+  span(270, 280, { id: "d", triggers: [] }),
+  span(100, 110, { id: "e", triggers: ["vehicle"] }),
+];
+const tags = detectionTags(tagged, (start) => 400 - start / 1000, 24);
+assert.deepEqual(tags.map((tag) => [tag.pos, tag.kinds, tag.row.id, tag.hits.length]),
+  [[100, ["person", "motion"], "c", 2], [300, ["vehicle"], "e", 1]]);
+
+// Only tags starting near the view are grouped at all.
+assert.deepEqual(detectionTags(tagged, (start) => 400 - start / 1000, 24, 110, 200)
+  .map((tag) => [tag.row.id, tag.hits.length]), [["c", 1]]);
 
 // With nothing picked, the ruler borrows a row without selecting it, and then holds still.
 const dead = { ...next, id: "dead", playable: false };

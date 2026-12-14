@@ -150,7 +150,7 @@ reolink-recording-timeline {
 }
 /* Too narrow to dock: it floats over the list, which keeps its width and its place. */
 :host([data-timeline="floating"][data-layout="split"]) reolink-recording-timeline {
-  position: absolute; top: 0; bottom: 0; left: 0; width: 300px; z-index: 3;
+  position: absolute; top: 0; bottom: 0; left: 0; width: ${TIMELINE_WIDTH}px; z-index: 3;
   box-shadow: var(--rv-shadow);
 }
 /* On a phone or a portrait window, a sheet under the list. In the flow while nothing is
@@ -172,15 +172,15 @@ reolink-recording-timeline {
 @media (orientation: landscape) {
   :host([data-timeline][data-layout="overlay"]) .split { flex-direction: row; }
   :host([data-timeline][data-layout="overlay"]) reolink-recording-timeline {
-    order: 0; flex-basis: 270px;
+    order: 0; flex-basis: ${TIMELINE_WIDTH}px;
     border-top: none; border-right: 1px solid var(--rv-line);
   }
   :host([data-timeline][data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline {
-    top: 0; right: auto; height: auto; width: calc(270px + var(--rv-safe-left));
+    top: 0; right: auto; height: auto; width: calc(${TIMELINE_WIDTH}px + var(--rv-safe-left));
     padding-top: var(--rv-safe-top); padding-left: var(--rv-safe-left);
   }
   :host([data-timeline][data-layout="overlay"]) .pane-player {
-    bottom: 0; left: calc(270px + var(--rv-safe-left));
+    bottom: 0; left: calc(${TIMELINE_WIDTH}px + var(--rv-safe-left));
     padding-left: 0; padding-bottom: var(--rv-safe-bottom);
   }
 }

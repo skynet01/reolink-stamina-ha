@@ -57,10 +57,14 @@ test("it floats on a phone and on a portrait window, and is nowhere when closed"
   assert.equal(timelinePlacement(false, 1600, 900), null);
 });
 
+test("the docked timeline stays a narrow column", () => {
+  assert.equal(TIMELINE_WIDTH, 160);
+});
+
 test("only a docked timeline takes width from the list and player", () => {
   assert.equal(sharedWidth(1600, 900, true), 1600 - GUTTER - TIMELINE_WIDTH);
   assert.equal(sharedWidth(1600, 900, false), 1600 - GUTTER);
-  assert.equal(sharedWidth(950, 700, true), 950 - GUTTER);
+  assert.equal(sharedWidth(905, 700, true), 905 - GUTTER);
   const total = sharedWidth(1100, 700, true);
   assert.equal(total - clampPlayerWidth(5000, total), LIST_MIN);
 });

@@ -36,7 +36,7 @@ export const SPLIT_MIN_WIDTH = 900;
 /** The divider's hit area. Exported so the panel's CSS and its arithmetic cannot disagree. */
 export const GUTTER = 9;
 /** The camera timeline's column when it is docked beside the list. */
-export const TIMELINE_WIDTH = 270;
+export const TIMELINE_WIDTH = 160;
 
 /** What the player opens at, before anyone has dragged anything. */
 const OPENING_SHARE = 0.46;
