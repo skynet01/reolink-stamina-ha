@@ -54,6 +54,8 @@ const FAILURE_MAX_AGE_MS = 90_000;
 const STYLES = /* css */ `
 :host { display: flex; flex-direction: column; height: 100%; background: var(--rv-surface); min-height: 0; }
 
+:host([timeline]) .stage { min-height: 140px; }
+:host([timeline]) .chips { flex-wrap: nowrap; overflow-x: auto; }
 .head {
   display: flex;
   align-items: center;
@@ -285,8 +287,10 @@ export class EventPlayer extends HTMLElement {
   }
 
   /** Load an event, or clear the player when given null. */
-  setEvent(event) {
-    const sameEvent = this._event && event && this._event.id === event.id;
+  setEvent(event, seek = null) {
+    const sameEvent = this._event && event && this._event.id === event.id &&
+      this._event.all_recordings === event.all_recordings;
+    if (!sameEvent || seek !== null) this._opening = Symbol();
     this._event = event;
     if (!this._built) this._build();
 
@@ -321,7 +325,11 @@ export class EventPlayer extends HTMLElement {
       this._current.textContent = formatClock(0);
       this._total.textContent = formatClock(0);
       this._source.reset({ event, stream: this._stream });
-      this._openAtEvent(event);
+      this._openAtEvent(event, this._opening, seek);
+    } else if (seek !== null) {
+      this._untrimmed = true;
+      this._atClipEnd = false;
+      this._source.open({ seek, quiet: true });
     }
     this._renderChrome();
   }
@@ -334,7 +342,10 @@ export class EventPlayer extends HTMLElement {
    * playing from the start, pre-record buffer intact. A camera recording 24/7 produces
    * long segments where the event can be anywhere, and this is what skips to it.
    */
-  async _openAtEvent(event) {
+  async _openAtEvent(event, opening, target) {
+    // An explicit time owns the seek even if detection history arrives later.
+    const full = target !== null || event.all_recordings;
+    if (full) this._source.open({ seek: target ?? 0 });
     let seek = 0;
     try {
       const result = await this._api.detections({
@@ -343,11 +354,10 @@ export class EventPlayer extends HTMLElement {
         start: event.start,
         end: event.end,
       });
-      if (this._event?.id !== event.id) return;
+      if (this._opening !== opening) return;
       this._detections = result.detections || [];
       this._lead = result.lead ?? 0;
-      if (event.all_recordings) {
-        this._source.open({ seek: 0 });
+      if (full) {
         this._renderChrome();
         return;
       }
@@ -369,13 +379,14 @@ export class EventPlayer extends HTMLElement {
         seek = Math.floor(Math.min(Math.max(seek, this._clip.start), last));
       }
     } catch {
+      if (this._opening !== opening) return;
       // No recorder, no history, or it has been purged: start at the beginning, which
       // is the behaviour that already works for event-triggered recordings.
       this._detections = [];
       this._clip = null;
     }
 
-    if (this._event?.id !== event.id) return;
+    if (this._opening !== opening || full) return;
     this._source.open({ seek });
     this._renderChrome();
   }
@@ -535,7 +546,13 @@ export class EventPlayer extends HTMLElement {
     this._video.addEventListener("progress", () => this._onTime());
     this._video.addEventListener("play", () => this._renderPlayState());
     this._video.addEventListener("pause", () => this._renderPlayState());
-    this._video.addEventListener("ended", () => this._renderPlayState());
+    this._video.addEventListener("ended", () => {
+      this._renderPlayState();
+      if (this._store?.timeline && this._event?.all_recordings &&
+          this._source.displayTime >= this._duration() - 1) {
+        this._reportPosition(this._duration());
+      }
+    });
     this._video.addEventListener("error", () => this._onError());
     // Mid-clip rebuffering: the recorder paces playback at about real time, so running dry
     // is normal and worth showing rather than freezing on a still frame.
@@ -867,11 +884,20 @@ export class EventPlayer extends HTMLElement {
     this._renderChrome();
   }
 
+  _reportPosition(seconds) {
+    this.dispatchEvent(new CustomEvent("playback-position", {
+      detail: { id: this._event.id, seconds },
+    }));
+  }
+
   _onTime() {
     const { start: clipStart } = this._clipBounds();
     const duration = this._duration();
     // Everything on the bar is relative to where the clip starts, not the recording.
     const shown = this._source.displayTime - clipStart;
+    if (this._event && this._store?.timeline) {
+      this._reportPosition(this._source.displayTime);
+    }
     this._current.textContent = formatClock(Math.max(0, shown));
     this._total.textContent = formatClock(duration);
 
@@ -894,7 +920,7 @@ export class EventPlayer extends HTMLElement {
    * stop the demuxer pulling from the recorder — nor the server converting for it.
    */
   _onReachedEnd() {
-    if (this._atClipEnd || !this._clip || this._untrimmed) return;
+    if (this._atClipEnd || (!this._event?.all_recordings && (!this._clip || this._untrimmed))) return;
     this._atClipEnd = true;
     this._video.pause();
     this._source.destroy();

@@ -47,6 +47,7 @@ export class StaminaStore extends EventTarget {
     /** Enabled filter group ids. Detections only until the user says otherwise. */
     this.filters = new Set(DEFAULT_FILTERS);
     this.allRecordings = false;
+    this.timeline = false;
 
     /** @type {Map<string, object>} keyed by `entry|channel|date` */
     this.buckets = new Map();
@@ -310,11 +311,18 @@ export class StaminaStore extends EventTarget {
 
   // -------------------------------------------------------------------- filters
 
+  toggleTimeline() {
+    this.timeline = !this.timeline;
+    this._persist();
+    this._emit();
+  }
+
   toggleRecordings() {
     this.allRecordings = !this.allRecordings;
     this.buckets.clear();
     this.selectedEventId = null;
     this._persist();
+    clearTimeout(this._resubscribeTimer);
     this._resubscribe();
     this._emit();
   }
@@ -381,7 +389,13 @@ export class StaminaStore extends EventTarget {
     }));
 
     const eventsPromise = this.api.subscribeEvents(
-      { targets, startDate: this.startDate, endDate: this.endDate, allRecordings: this.allRecordings, force },
+      {
+        targets,
+        startDate: this.startDate,
+        endDate: this.endDate,
+        allRecordings: this.allRecordings,
+        force,
+      },
       (message) => {
         if (generation !== this._generation) return;
         this._onEventsMessage(message);
@@ -640,7 +654,9 @@ export class StaminaStore extends EventTarget {
         all.push(event);
       }
     }
-    all.sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
+    // ISO strings sort by wall time across the repeated hour when clocks go back.
+    const starts = new Map(all.map((row) => [row, Date.parse(row.start)]));
+    all.sort((a, b) => starts.get(b) - starts.get(a));
     // Last, so it narrows what the other filters left rather than competing with them:
     // "unusual" is a judgement about a row, not another kind of thing to show.
     if (!this.allRecordings && this.unusualOnly && this.relevanceEnabled) {
@@ -768,9 +784,16 @@ export class StaminaStore extends EventTarget {
     this._emit();
   }
 
+  get _navigationEvents() {
+    const selected = this.timeline && this.selectedEvent;
+    if (!selected) return this.events;
+    return this.events.filter((row) => row.playable &&
+      row.entry_id === selected.entry_id && row.channel === selected.channel);
+  }
+
   /** Step to the adjacent event in the filtered list, for the player's prev/next. */
   stepEvent(delta) {
-    const events = this.events;
+    const events = this._navigationEvents;
     const index = events.findIndex((event) => event.id === this.selectedEventId);
     if (index === -1) return false;
     const next = events[index + delta];
@@ -781,7 +804,7 @@ export class StaminaStore extends EventTarget {
   }
 
   hasAdjacentEvent(delta) {
-    const events = this.events;
+    const events = this._navigationEvents;
     const index = events.findIndex((event) => event.id === this.selectedEventId);
     return index !== -1 && Boolean(events[index + delta]);
   }
@@ -805,6 +828,7 @@ export class StaminaStore extends EventTarget {
           rangePreset: this.rangePreset,
           filters: [...this.filters],
           allRecordings: this.allRecordings,
+          timeline: this.timeline,
           setupDone: this.setupDone,
           seenVersion: this.seenVersion,
         })
@@ -833,6 +857,7 @@ export class StaminaStore extends EventTarget {
       this._restoredFilters = true;
     }
     this.allRecordings = saved.allRecordings === true;
+    this.timeline = saved.timeline === true;
     this.setupDone = Boolean(saved.setupDone);
 
     // Restore the range only if it is still searchable; otherwise fall back to today.

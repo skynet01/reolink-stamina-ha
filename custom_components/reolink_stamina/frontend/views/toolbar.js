@@ -382,6 +382,11 @@ export class StaminaToolbar extends HTMLElement {
     this._camsPop = el("div", { class: "pop pop--right", hidden: true });
     const camsAnchor = el("div", { class: "anchor" }, this._camsBtn, this._camsPop);
 
+    this._timeline = el("button", {
+      class: "preset",
+      text: "Timeline",
+      onclick: () => store.toggleTimeline(),
+    });
     this._recordings = el("button", {
       class: "preset",
       text: "All recordings",
@@ -394,7 +399,7 @@ export class StaminaToolbar extends HTMLElement {
       dateAnchor,
       this._next,
       presetsWrap,
-      this._recordings,
+      el("div", { class: "presets" }, this._timeline, this._recordings),
       el("div", { class: "spacer" }),
       this._fresh,
       this._refresh,
@@ -434,6 +439,7 @@ export class StaminaToolbar extends HTMLElement {
     // against the same data.
     this._learned.hidden = !store.relevanceEnabled || store.cameras.length < 2;
 
+    this._timeline.setAttribute("aria-pressed", String(store.timeline));
     this._recordings.setAttribute("aria-pressed", String(store.allRecordings));
     this._filterRow.style.display = store.allRecordings ? "none" : "";
 

@@ -139,6 +139,7 @@ export class PlaybackSource {
    * `keepRoute` is for a caller that wants the current route reloaded as it stands.
    */
   reset({ event, stream, keepRoute = false }) {
+    this._request = null;
     this._event = event;
     this._stream = stream;
     this._codecFailure = false;
@@ -177,6 +178,9 @@ export class PlaybackSource {
     if (!event) return;
     // Any previous demuxer or converted stream must go before another source is attached.
     this.destroy();
+    // Two seeks into the same recording can finish out of order.
+    this._request = Symbol();
+    this._timeOffset = Math.max(0, Math.floor(seek));
     const file = this.fileFor(this._stream);
 
     if (!quiet) {
@@ -223,22 +227,24 @@ export class PlaybackSource {
    * it will not -- a Home Hub's event-sized MP4, or an RLN36's, which serves no other way.
    */
   async _openPassthrough(file, seek) {
-    const event = this._event;
+    const request = this._request;
     let source;
     try {
       source = await this._api.streamUrl(this._streamArgs(file, seek));
     } catch (err) {
-      if (this._event?.id !== event.id) return;
+      if (this._request !== request) return;
       // eslint-disable-next-line no-console
       console.warn("Reolink Stamina: stream unavailable", err);
       this._giveUpUnless(this.failover("the stream could not be opened"));
       return;
     }
-    if (this._event?.id !== event.id) return; // switched away while opening
+    if (this._request !== request) return; // switched away while opening
 
     if (source.mime === "video/mp4") {
       this.destroy();
       this._begin(ROUTE_STREAM, 0);
+      // Native MP4 time starts at the file, which can span several timeline rows.
+      this._timeOffset = Math.min(0, Math.floor(seek) - (Number(source.file_seek) || 0));
       this._video.src = source.url;
       const startAt = Math.max(0, Number(source.file_seek) || 0);
       if (startAt) {
@@ -262,6 +268,7 @@ export class PlaybackSource {
     } catch {
       demuxer = null;
     }
+    if (this._request !== request) return;
     if (!canDemux(demuxer)) {
       // No Media Source Extensions, which is every iPhone: nothing here can demux FLV.
       this._giveUpUnless(this.failover("this browser has no Media Source Extensions", false));
@@ -296,7 +303,7 @@ export class PlaybackSource {
    * applies; only the bytes take a different path to get here.
    */
   async _openConverted(file, seek) {
-    const event = this._event;
+    const request = this._request;
     const format = convertedFormat();
     try {
       const { url } = await this._api.streamUrl({
@@ -304,7 +311,7 @@ export class PlaybackSource {
         route: this._route,
         format,
       });
-      if (this._event?.id !== event.id) return; // switched away while opening
+      if (this._request !== request) return; // switched away while opening
 
       this._begin(this._route, seek, format);
       this._video.src = url;
@@ -312,7 +319,7 @@ export class PlaybackSource {
       this._armDecodeProbe();
       this._attemptPlay(this._video.play());
     } catch (err) {
-      if (this._event?.id !== event.id) return;
+      if (this._request !== request) return;
       // eslint-disable-next-line no-console
       console.warn("Reolink Stamina: conversion unavailable", err);
       this._giveUpUnless(
@@ -549,6 +556,7 @@ export class PlaybackSource {
    * Pausing does not do it.
    */
   destroy() {
+    this._request = null;
     this._clearDecodeProbe();
 
     const player = this._player;

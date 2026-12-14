@@ -27,6 +27,7 @@ import { forgetRoutesFromEarlierRelease } from "./playback/routes.js";
 import "./views/device-picker.js";
 import "./views/learned.js";
 import "./views/toolbar.js";
+import "./views/timeline.js";
 import "./views/event-list.js";
 import "./views/relevance-sheet.js";
 import "./views/player.js";
@@ -133,6 +134,19 @@ const STYLES = /* css */ `
 @keyframes rv-slide-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 
 reolink-event-player { flex: 1 1 auto; min-width: 0; }
+
+reolink-recording-timeline { flex: 0 0 clamp(270px, 28%, 390px); }
+.split.timeline .pane-list, .split.timeline .gutter { display: none; }
+:host .split.timeline .pane-player {
+  position: static; flex: 1 1 0; padding: 0; min-width: 0; min-height: 0;
+  animation: none; z-index: auto;
+}
+:host([data-layout="overlay"]) .split.timeline {
+  flex-direction: column; overflow: auto;
+}
+:host([data-layout="overlay"]) .split.timeline .pane-player { flex: 1 0 auto; }
+:host([data-layout="overlay"]) .split.timeline reolink-event-player { height: auto; }
+:host([data-layout="overlay"]) reolink-recording-timeline { flex: 1 0 215px; }
 
 /* ------------------------------------------------------------------- divider */
 
@@ -428,7 +442,15 @@ class ReolinkStaminaPanel extends HTMLElement {
       }
     });
 
-    this._split = el("div", { class: "split" }, this._list, this._gutter, this._playerPane);
+    this._timeline = el("reolink-recording-timeline", { hidden: true });
+    this._timeline.addEventListener("timeline-seek", ({ detail: { row, seek } }) => {
+      this._store.selectEvent(row.id);
+      this._pendingSeek = { id: row.id, seek };
+    });
+    this._player.addEventListener("playback-position", ({ detail }) => {
+      this._timeline.position(detail.id, detail.seconds);
+    });
+    this._split = el("div", { class: "split" }, this._list, this._gutter, this._playerPane, this._timeline);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
@@ -596,6 +618,7 @@ class ReolinkStaminaPanel extends HTMLElement {
   }
 
   _closePlayer() {
+    if (this._store.timeline) this._store.toggleTimeline();
     this._store.selectEvent(null);
   }
 
@@ -616,18 +639,30 @@ class ReolinkStaminaPanel extends HTMLElement {
     }
 
     this._toolbar.store = store;
-    this._list.store = store;
+    if (store.timeline && !store.selectedEvent?.playable) {
+      const first = store.events.find((row) => row.playable);
+      if (first) store.selectEvent(first.id);
+    }
+    const timeline = store.timeline && Boolean(store.selectedEvent?.playable);
+    this._split.classList.toggle("timeline", timeline);
+    this._timeline.hidden = !timeline;
+    this._player.toggleAttribute("timeline", timeline);
+    this._timeline.update(store, timeline ? store.selectedEvent : null);
+    if (!timeline) this._list.store = store;
 
     // Player follows the selection. A selection can disappear when filters change,
     // in which case the player closes rather than showing a clip that is no longer
     // in the list.
     const selected = store.selectedEvent;
+    if (!selected) this._pendingSeek = null;
     this._playerPane.hidden = !selected;
     this._syncGutter();
     this._player.store = store;
     this._player.api = this._api;
     if (selected) {
-      this._player.setEvent(selected);
+      const seek = this._pendingSeek?.id === selected.id ? this._pendingSeek.seek : null;
+      this._player.setEvent(selected, seek);
+      this._pendingSeek = null;
       this._player.syncFromStore();
     } else {
       this._player.setEvent(null);

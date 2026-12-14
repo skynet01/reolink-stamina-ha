@@ -862,7 +862,10 @@ HARNESS = """<!doctype html>
             start_date: msg.start_date,
             end_date: msg.end_date,
             truncated: false,
-            buckets: bucketsFor(msg.targets, msg.start_date, msg.end_date),
+            buckets: bucketsFor(msg.targets, msg.start_date, msg.end_date).map(bucket => ({
+              ...bucket,
+              events: bucket.events.map(row => ({ ...row, all_recordings: msg.all_recordings })),
+            })),
           }), 60);
         } else if (type === "calendar") {
           setTimeout(() => callback({
