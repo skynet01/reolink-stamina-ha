@@ -8,7 +8,7 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-d
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const styles = `
 :host { display:flex; flex-direction:column; min-height:0; min-width:0;
-  background:var(--rv-surface); border-left:1px solid var(--rv-line); }
+  background:var(--rv-surface); }
 :host([hidden]) { display:none; }
 header { display:flex; align-items:center; gap:4px; padding:4px 8px; border-bottom:1px solid var(--rv-line); }
 select { flex:1; min-width:0; color:inherit; background:var(--rv-surface); border:0; font:inherit; }

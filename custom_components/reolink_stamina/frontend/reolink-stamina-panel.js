@@ -135,7 +135,7 @@ const STYLES = /* css */ `
 
 reolink-event-player { flex: 1 1 auto; min-width: 0; }
 
-reolink-recording-timeline { flex: 0 0 clamp(270px, 28%, 390px); }
+reolink-recording-timeline { flex: 0 0 clamp(270px, 28%, 390px); border-right: 1px solid var(--rv-line); }
 .split.timeline .pane-list, .split.timeline .gutter { display: none; }
 :host .split.timeline .pane-player {
   position: static; flex: 1 1 0; padding: 0; min-width: 0; min-height: 0;
@@ -146,7 +146,9 @@ reolink-recording-timeline { flex: 0 0 clamp(270px, 28%, 390px); }
 }
 :host([data-layout="overlay"]) .split.timeline .pane-player { flex: 1 0 auto; }
 :host([data-layout="overlay"]) .split.timeline reolink-event-player { height: auto; }
-:host([data-layout="overlay"]) reolink-recording-timeline { flex: 1 0 215px; }
+:host([data-layout="overlay"]) reolink-recording-timeline {
+  order: 1; flex: 1 0 215px; border-right: none; border-top: 1px solid var(--rv-line);
+}
 
 /* ------------------------------------------------------------------- divider */
 
@@ -450,7 +452,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._player.addEventListener("playback-position", ({ detail }) => {
       this._timeline.position(detail.id, detail.seconds);
     });
-    this._split = el("div", { class: "split" }, this._list, this._gutter, this._playerPane, this._timeline);
+    this._split = el("div", { class: "split" }, this._list, this._gutter, this._timeline, this._playerPane);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
