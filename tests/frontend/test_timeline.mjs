@@ -173,6 +173,7 @@ store.buckets.set("day", { events });
 assert.deepEqual(store.events, [next]);
 store.allRecordings = true;
 store.timeline = true;
+store._emit(); // what toggleRecordings does after setting it
 store.selectEvent(row.id);
 assert.equal(store.events.length, 4);
 assert.equal(store.hasAdjacentEvent(1), false);
@@ -180,6 +181,18 @@ assert.equal(store.stepEvent(-1), true);
 assert.equal(store.selectedEvent, next);
 assert.equal(store.stepEvent(1), true);
 assert.equal(store.selectedEvent, row);
+// Selecting, stepping and opening the timeline keep the sorted rows; a filter change does not.
+const sorted = store.events;
+const days = store.eventsByDay;
+store.selectEvent(next.id);
+store.stepEvent(1);
+store.toggleTimeline();
+store.toggleTimeline();
+assert.equal(store.events, sorted);
+assert.equal(store.eventsByDay, days);
+store.toggleFilter("person");
+assert.notEqual(store.events, sorted);
+store.toggleFilter("person");
 
 // A late URL for the same file must never undo the user's most recent seek.
 const video = { load() {}, play() {}, removeAttribute() {}, currentTime: 0 };

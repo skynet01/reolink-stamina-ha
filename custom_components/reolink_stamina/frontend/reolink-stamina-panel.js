@@ -263,7 +263,9 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._layoutSplit = false;
     /** The width the divider was dragged to, or null for the opening one. */
     this._playerWidth = readPlayerWidth();
-    this._timelineWidth = readPlayerWidth(TIMELINE_KEY);
+    /** A width dragged to in this visit, and the one remembered from earlier visits. */
+    this._timelineWidth = null;
+    this._timelineSaved = readPlayerWidth(TIMELINE_KEY);
     /** And the width that is actually applied, which is that one held inside the bounds. */
     this._appliedWidth = 0;
     this._onKeydown = (event) => {
@@ -628,7 +630,10 @@ class ReolinkStaminaPanel extends HTMLElement {
    * until it has been, one wide enough for every selected camera's icons.
    */
   get _timelineDesired() {
-    return this._timelineWidth ?? this._timeline.fitWidth(this._store, this._hass?.locale);
+    // A remembered width may be wider than the cameras need, never narrower: every visit
+    // opens with the clock clear and each camera's icons showing. Narrower is a drag away.
+    const fit = this._timeline.fitWidth(this._store, this._hass?.locale);
+    return this._timelineWidth ?? Math.max(fit, this._timelineSaved ?? 0);
   }
 
   /** The space the list and player share. */
@@ -667,6 +672,7 @@ class ReolinkStaminaPanel extends HTMLElement {
 
   _setTimelineWidth(width) {
     this._timelineWidth = width === null ? null : dockWidth(width, this._panelWidth);
+    this._timelineSaved = this._timelineWidth;
     savePlayerWidth(this._timelineWidth, TIMELINE_KEY);
     this._syncTimeline();
     this._applyPlayerWidth();

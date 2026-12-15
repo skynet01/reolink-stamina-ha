@@ -352,7 +352,7 @@ export class StaminaStore extends EventTarget {
   toggleTimeline() {
     this.timeline = !this.timeline;
     this._persist();
-    this._emit();
+    this._emit({ events: false });
   }
 
   toggleRecordings() {
@@ -703,15 +703,19 @@ export class StaminaStore extends EventTarget {
     return all;
   }
 
-  /** Events grouped by local day, for the list's sticky headings. */
+  /** Events grouped by local day, for the list's sticky headings. Kept while `events` is. */
   get eventsByDay() {
+    const events = this.events;
+    if (this._byDay?.events === events) return this._byDay.groups;
     const groups = new Map();
-    for (const event of this.events) {
+    for (const event of events) {
       const day = event.start.slice(0, 10);
       if (!groups.has(day)) groups.set(day, []);
       groups.get(day).push(event);
     }
-    return [...groups.entries()].map(([day, events]) => ({ day, events }));
+    const result = [...groups.entries()].map(([day, rows]) => ({ day, events: rows }));
+    this._byDay = { events, groups: result };
+    return result;
   }
 
   /**
@@ -819,7 +823,7 @@ export class StaminaStore extends EventTarget {
 
   selectEvent(id) {
     this.selectedEventId = id;
-    this._emit();
+    this._emit({ events: false });
   }
 
   get _navigationEvents() {
@@ -837,7 +841,7 @@ export class StaminaStore extends EventTarget {
     const next = events[index + delta];
     if (!next) return false;
     this.selectedEventId = next.id;
-    this._emit();
+    this._emit({ events: false });
     return true;
   }
 
@@ -849,9 +853,13 @@ export class StaminaStore extends EventTarget {
 
   // ------------------------------------------------------------------ persistence
 
-  _emit() {
-    // Any state change invalidates the derived, filtered event list.
-    this._eventsCache = null;
+  /**
+   * Tell the views. Any change invalidates the derived, filtered event list, except the few
+   * that cannot alter it (which row is selected, whether the timeline is open): re-sorting a
+   * week of footage on every click was most of the cost of selecting a row.
+   */
+  _emit({ events = true } = {}) {
+    if (events) this._eventsCache = null;
     this.dispatchEvent(new CustomEvent("changed"));
   }
 

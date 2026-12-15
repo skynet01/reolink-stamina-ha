@@ -331,7 +331,16 @@ class RecordingTimeline extends HTMLElement {
       this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
       return;
     }
-    this._lanes = cameraLanes(store);
+    // Grouping, sorting and merging every row per camera is the costly part of an update;
+    // it only changes with the rows themselves or which cameras are shown.
+    const shown = store.usableDevices.flatMap((device) => device.cameras
+      .filter((camera) => store.isCameraSelected(device.entry_id, camera.channel))
+      .map((camera) => store.cameraKey(device.entry_id, camera.channel) + "=" + camera.name)).join("|");
+    const memo = this._lanesMemo;
+    if (memo?.events !== store.events || memo.shown !== shown || memo.all !== store.allRecordings) {
+      this._lanesMemo = { events: store.events, shown, all: store.allRecordings, lanes: cameraLanes(store) };
+    }
+    this._lanes = this._lanesMemo.lanes;
     const key = store.cameraKey(row.entry_id, row.channel);
     this._current = this._lanes.find((lane) => lane.key === key);
     if (!this._current) return this.update(store, null, null, locale);
