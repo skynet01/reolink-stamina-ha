@@ -300,6 +300,34 @@ class SearchTest(TestCase):
                 release.set()
             self.assertEqual(future.result()["provider"], "ollama")
 
+    def test_verification_respects_expiry(self):
+        """Drop expired frames both before dispatch and after a slow check."""
+        self._add(self.at)
+        index = self.client.app.state.index
+        with patch("search_service.server.time", return_value=self.at + 86401):
+            index._verify(None, [{"at": self.at}], [b"expired"])
+        self.vision.describe.assert_not_called()
+        with patch("search_service.server.time", return_value=self.at + 86400) as clock:
+
+            def check(*args):
+                clock.return_value += 1
+                return "yes", "ollama"
+
+            self.vision.describe.side_effect = check
+            result = self._search([_window(self.at, self.at)], True)
+        self.vision.describe.assert_called_once()
+        self.assertEqual(result["matches"], [])
+        self.assertEqual(result["indexed"], 0)
+
+    def test_quiet_camera_history_is_read_once(self):
+        """The absence of a model is reusable within one SQLite snapshot."""
+        index = self.client.app.state.index
+        spans = [["front", self.at, self.at]] * 2000
+        with patch.object(index, "_usual", wraps=index._usual) as usual:
+            result = self.client.post("/novelty", json={"spans": spans})
+        self.assertEqual(result.json()["tails"], [None] * 2000)
+        usual.assert_called_once()
+
     def test_examples_pick_one_frame_per_visit(self):
         """Saved frames for a learned pattern come one per visit, newest first."""
         # Retention is one day in these tests, so keep everything inside it.
@@ -340,7 +368,11 @@ class SearchTest(TestCase):
         at = self.at - 3000
         for offset in (0, 2, 5, 300):
             self._add(at + offset)
-        spans = [["front", at - 1, at + 8], ["front", at + 299, at + 309]]
+        spans = [
+            ["front", at - 1, at + 8],
+            ["front", at + 299, at + 309],
+            ["front", at - 600, at + 1],
+        ]
         result = self.client.post(
             "/examples", json={"groups": [{"id": "a", "spans": spans}], "limit": 3}
         ).json()

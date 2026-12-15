@@ -216,6 +216,10 @@ class _Index:
                 db.execute("ALTER TABLE frames ADD COLUMN kinds TEXT NOT NULL DEFAULT ''")
             if "layout" not in columns:
                 db.execute("ALTER TABLE frames ADD COLUMN layout INTEGER NOT NULL DEFAULT 0")
+            # Without a partial index each batch rescans all previously migrated images.
+            db.execute(
+                f"CREATE INDEX IF NOT EXISTS old_frames ON frames(layout) WHERE layout < {_LAYOUT}"
+            )
         self.expire()
 
     def expire(self) -> None:
@@ -242,7 +246,10 @@ class _Index:
                 with closing(sqlite3.connect(self.path)) as db, db:
                     if vector is None:
                         # An image that no longer decodes can neither be searched nor shown.
-                        db.execute("DELETE FROM frames WHERE camera=? AND at=?", (camera, at))
+                        db.execute(
+                            "DELETE FROM frames WHERE camera=? AND at=? AND layout < ?",
+                            (camera, at, _LAYOUT),
+                        )
                         continue
                     # A frame indexed again meanwhile already has the new layout.
                     db.execute(
@@ -354,6 +361,9 @@ class _Index:
                 self._verify(request, matches[:_VERIFY], frames)
             finally:
                 self.verifying.release()
+        # Verification can outlast a frame's retention even after the read transaction ends.
+        cutoff = int(time()) - self.retention
+        matches = [match for match in matches if match["at"] >= cutoff]
         checked = {m["provider"] for m in matches[:_VERIFY]}
         provider = "mixed" if len(checked) > 1 else next(iter(checked), "clip")
         for match in matches:
@@ -369,7 +379,7 @@ class _Index:
         unsure = [m for m in matches if not m["confident"]]
         return {
             "matches": sure[:20] + unsure[:5],
-            "indexed": len(ranked),
+            "indexed": len(matches),
             "provider": provider,
             "judged": judged,
             "confident": len(sure),
@@ -396,17 +406,15 @@ class _Index:
                             break
                         if distinct and first // 86400 in days:
                             continue
-                        if any(
-                            camera == taken and abs(first - at) < _EXAMPLE_GAP
-                            for taken, at, _ in found
-                        ):
-                            continue
                         row = db.execute(
                             "SELECT at, jpeg FROM frames WHERE camera=? AND at BETWEEN ? AND ? "
                             "ORDER BY at LIMIT 1",
                             (camera, max(first, cutoff), last),
                         ).fetchone()
-                        if row:
+                        if row and not any(
+                            camera == taken and abs(row[0] - at) < _EXAMPLE_GAP
+                            for taken, at, _ in found
+                        ):
                             found.append((camera, row[0], row[1]))
                             days.add(first // 86400)
                 found.sort(key=lambda item: (item[1], item[0]), reverse=True)
@@ -446,10 +454,15 @@ class _Index:
         """
         cutoff = int(time()) - self.retention
         answers: list[float | None] = []
+        # A camera below the minimum has no cached model. Read its history once even
+        # when all 2,000 spans belong to it, then retry on the next request.
+        models: dict[str, _Usual | None] = {}
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN")
             for camera, first, last in request.spans:
-                usual = self._usual(db, camera, cutoff)
+                if camera not in models:
+                    models[camera] = self._usual(db, camera, cutoff)
+                usual = models[camera]
                 row = (
                     db.execute(
                         "SELECT vector, layout FROM frames WHERE camera=? AND at BETWEEN ? AND ? "
@@ -464,9 +477,16 @@ class _Index:
 
     def _verify(self, request: _Search, matches: list[dict], frames: list[bytes]) -> None:
         """Check a few frames at a time and keep whatever finishes before the deadline."""
+
+        def check(at: int, jpeg: bytes) -> tuple[str, str]:
+            # Waiting behind slow checks must not send an expired still to a provider.
+            if at < int(time()) - self.retention:
+                return "", "clip"
+            return self.vision.describe(request.query, jpeg, request.allow_cloud)
+
         pool = ThreadPoolExecutor(3)
         jobs = {
-            pool.submit(self.vision.describe, request.query, jpeg, request.allow_cloud): match
+            pool.submit(check, match["at"], jpeg): match
             for match, jpeg in zip(matches, frames, strict=True)
         }
         try:
