@@ -57,7 +57,10 @@ def ws_devices(
         msg["id"],
         {
             "devices": devices,
-            "options": options.as_dict(),
+            "options": {
+                **options.as_dict(),
+                "visual_search": data.search is not None and connection.user.is_admin,
+            },
             "search_window_days": SEARCH_WINDOW_DAYS,
         },
     )

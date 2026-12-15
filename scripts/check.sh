@@ -127,6 +127,13 @@ else
   printf '  skipped (node not installed)\n'
 fi
 
+step "Visual search"
+if command -v node >/dev/null 2>&1; then
+  if node tests/frontend/test_visual_search.mjs; then ok "visual search"; else bad "visual search"; fi
+else
+  printf '  skipped (node not installed)\n'
+fi
+
 step "Folding toolbar"
 # A decision made from a stream of scroll positions, with the clock injected so a flick and
 # a drift can be told apart without a thumb or a browser.

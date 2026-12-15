@@ -74,6 +74,7 @@ from .const import (
 )
 from .reolink_registry import async_discover_devices, async_has_configured_nvr
 from .signal_picker import async_unhelpful_signals
+from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, valid_endpoint
 
 
 class ReolinkStaminaConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -151,13 +152,28 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
         came for. Three pages instead: what is on, how the player behaves, and what the
         counting should watch — so the page you want is the one you land on.
         """
-        if user_input is not None:
-            self._pending = {**self.config_entry.options, **user_input}
-            return await self.async_step_player()
-
         options = self.config_entry.options
+        errors = {}
+        if user_input is not None:
+            pending = {**options, **user_input}
+            if pending.get(CONF_SEARCH):
+                url = pending.get(CONF_URL, "").strip().rstrip("/")
+                token = user_input.get(CONF_TOKEN, "").strip()
+                if not token and url == options.get(CONF_URL):
+                    token = options.get(CONF_TOKEN, "")
+                if not valid_endpoint(url, token):
+                    errors["base"] = "invalid_search"
+                pending.update({CONF_URL: url, CONF_TOKEN: token})
+            else:
+                pending.pop(CONF_TOKEN, None)
+                pending.pop(CONF_URL, None)
+            if not errors:
+                self._pending = pending
+                return await self.async_step_player()
+
         return self.async_show_form(
             step_id="init",
+            errors=errors,
             # Home Assistant labels the button "Submit" unless it is told the flow continues.
             # Three pages all saying Submit read as three chances to finish, and somebody who
             # pressed the first one had no reason to expect two more forms.
@@ -176,6 +192,15 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
                         CONF_VERIFY_TLS,
                         default=options.get(CONF_VERIFY_TLS, DEFAULT_VERIFY_TLS),
                     ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_SEARCH, default=options.get(CONF_SEARCH, False)
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_URL, default=options.get(CONF_URL, "")
+                    ): selector.TextSelector(),
+                    vol.Optional(CONF_TOKEN): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                    ),
                 }
             ),
         )

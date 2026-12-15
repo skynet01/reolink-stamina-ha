@@ -12,6 +12,10 @@ export class StaminaApi {
     return this.hass.callWS({ type: `${DOMAIN}/devices` });
   }
 
+  async visualSearch(query, events, verify = false) {
+    return this.hass.callWS({ type: `${DOMAIN}/visual_search`, query, events, verify });
+  }
+
   /**
    * Subscribe to event rows. The first message is a snapshot built from cache and
    * arrives immediately; `patch` messages follow as each device answers.

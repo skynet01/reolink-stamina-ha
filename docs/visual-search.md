@@ -1,0 +1,57 @@
+# Search footage
+
+Select cameras, dates and detection types on the timeline. Open **Search footage**, describe what you saw and select a result to play the recording at the matching second. Select all cameras if you're unsure where it happened.
+
+“Cat in the morning” searches for a cat between 5 a.m. and noon in Home Assistant's time zone. Try “before 7:30”, “after 10pm” or “between 3 and 5pm” to narrow the time. Use the date picker for specific days. Dawn and dusk use fixed hours. For a recording that overlaps two separate time ranges, search uses the longer overlap.
+
+“Kids playing with RC truck” expands RC to “remote controlled toy”. CLIP ranks the closest snapshots even when none matches exactly. A small toy or an action that happens between snapshots may be missing.
+
+Search covers the newest 2,000 playable rows in the current filters. Each row gets one result for its best snapshot. The count shows how many rows had an image to compare. A recording can have several detections or none at all.
+
+## What gets saved
+
+Once enabled, Stamina requests a low-resolution snapshot when a Reolink detection sensor turns on. It covers all cameras Stamina monitors, even with the panel closed. Overlapping triggers on one camera share a snapshot for five seconds. Busy or unavailable cameras can miss a moment. Older recordings and stretches without detections have no images to search.
+
+The service keeps resized JPEGs and their CLIP vectors in a local SQLite volume for seven days by default. It excludes expired results immediately and deletes expired rows on startup and every 15 minutes. Videos stay on the recorder. Protect this volume and any backups like the recordings themselves.
+
+## Install on an always-on host
+
+Use a Linux host with Docker Compose and CPU capacity for image indexing. The search service runs separately from Home Assistant. No desktop GPU is required. Model downloads need internet access.
+
+From the fork or the extracted bundle, run the following once. Replace the example IP with the search host's LAN address. Keep port 8099 private and restrict access to Home Assistant. HTTP sends the token and images in clear text, so use a trusted LAN or an HTTPS reverse proxy.
+
+```sh
+cd search_service
+umask 077
+test -e .env || {
+  echo 'STAMINA_BIND_IP=192.168.1.20'
+  printf 'STAMINA_SEARCH_TOKEN=%s\n' "$(openssl rand -hex 32)"
+} > .env
+docker compose up -d --build
+docker compose exec ollama ollama pull moondream
+```
+
+Install this fork's `custom_components/reolink_stamina` directory in Home Assistant and restart Core. Under **Settings > Devices & services > Reolink Stamina > Configure**, turn on visual search. Enter the service address (for example `http://192.168.1.20:8099`) and copy the search token from the private `.env` file. Finish the options pages, reopen the panel and wait for a new detection to appear in a recording. Only administrators can search.
+
+If the host has little memory, start just the index with `docker compose up -d --build search`. Local ranking works without Ollama. To change retention, set `STAMINA_RETENTION_DAYS` to 1 through 30 in `.env` and run `docker compose up -d`.
+
+## Optional Cloudflare checks
+
+A normal search stays local. **Check top matches with a vision model** applies to one search. With Cloudflare enabled, the service sends your query and up to three resized images to Cloudflare. With Cloudflare off, out of quota or unreachable, it asks the local Moondream model. If a model times out or returns nothing, the local ranking still works. Check the recording before relying on a description.
+
+Use a [Workers Free account](https://developers.cloudflare.com/workers-ai/platform/pricing/). Free accounts stop at the daily allowance. A paid account can incur charges. Stamina cannot verify your billing plan. The cloud model is Mistral Small 3.1. Review [how Workers AI processes images](https://developers.cloudflare.com/workers-ai/platform/data-usage/) before enabling it.
+
+Add these settings to the search host's private `.env` and run `docker compose up -d`. Use an API token scoped to Workers AI for that account. Keep it out of Home Assistant.
+
+```dotenv
+STAMINA_CF_FREE_PLAN=true
+STAMINA_CF_ACCOUNT_ID=replace_with_account_id
+STAMINA_CF_API_TOKEN=replace_with_api_token
+STAMINA_CF_DAILY_LIMIT=100
+```
+
+The service counts requests, including failed attempts, separately from Cloudflare's neuron allowance. It allows at most 100 image requests per UTC day. A quota error or HTTP 429 stops cloud checks until midnight UTC. Set the limit to zero to disable cloud checks. Changing the account to a paid plan requires turning cloud checks off first to avoid charges.
+
+## Turn it off
+
+Disable visual search in Home Assistant to stop new snapshots and clear the saved connection. Removing the integration leaves the separate Docker volumes in place. Run `docker compose down` in `search_service` to stop the services. Add `--volumes` only if you want to erase the image index, daily counter and downloaded Ollama models too.

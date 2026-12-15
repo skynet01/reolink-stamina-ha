@@ -33,6 +33,7 @@ import "./views/learned.js";
 import "./views/toolbar.js";
 import "./views/timeline.js";
 import "./views/event-list.js";
+import "./views/visual-search.js";
 import "./views/relevance-sheet.js";
 import "./views/player.js";
 
@@ -271,6 +272,7 @@ class ReolinkStaminaPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._search?.close();
     this.removeEventListener("keydown", this._onKeydown);
     this._sizeObserver?.disconnect();
     this._sizeObserver = null;
@@ -381,12 +383,26 @@ class ReolinkStaminaPanel extends HTMLElement {
       icon("mdi:menu")
     );
 
+    this._search = el("reolink-visual-search");
+    this._searchButton = el(
+      "button",
+      {
+        class: "icon-btn",
+        hidden: true,
+        title: "Search footage",
+        "aria-label": "Search footage",
+        "aria-haspopup": "dialog",
+        onclick: () => this._search.open(this._store),
+      },
+      icon("mdi:magnify")
+    );
     const header = el(
       "header",
       { class: "app-header" },
       this._menuBtn,
       el("div", { class: "app-header__title", text: "Reolink Stamina" }),
       el("div", { class: "spacer" }),
+      this._searchButton,
       // Beside the name of the thing it introduces, which is where somebody looks for
       // "what is this". A sparkle rather than a question mark: this is what the panel can
       // do, not a help desk.
@@ -483,11 +499,13 @@ class ReolinkStaminaPanel extends HTMLElement {
     });
 
     this._timeline = el("reolink-recording-timeline", { hidden: true });
-    this._timeline.addEventListener("timeline-seek", ({ detail: { row, seek } }) => {
+    const seekRecording = ({ detail: { row, seek } }) => {
       this._store.selectEvent(row.id);
       this._pendingSeek = { id: row.id, seek };
       this._list.focusEvent(row.id);
-    });
+    };
+    this._timeline.addEventListener("timeline-seek", seekRecording);
+    this._search.addEventListener("search-seek", seekRecording);
     this._timeline.addEventListener("timeline-close", () => this._store.toggleTimeline());
     this._player.addEventListener("playback-position", ({ detail }) => {
       this._timeline.position(detail.id, detail.seconds);
@@ -510,7 +528,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     // content rather than sitting beside it, so anything parented to that content is not in
     // the document while the picker is up — which is why the introduction could not be opened
     // from the setup page at all.
-    this.shadowRoot.append(header, this._body, this._learned, this._relevance, this._whatsNew);
+    this.shadowRoot.append(header, this._body, this._learned, this._relevance, this._whatsNew, this._search);
     this._built = true;
     this._syncMenuButton();
     // The panel may well have been measured before there was anything to lay out.
@@ -680,6 +698,9 @@ class ReolinkStaminaPanel extends HTMLElement {
 
     // Swap between the setup view and the timeline.
     const showSetup = !store.setupDone;
+    this._searchButton.hidden = showSetup || !store.options.visual_search;
+    if (this._searchButton.hidden) this._search.close();
+    else this._search.refresh();
     const wanted = showSetup ? this._picker : this._main;
     if (this._body.firstElementChild !== wanted) {
       this._body.replaceChildren(wanted);
