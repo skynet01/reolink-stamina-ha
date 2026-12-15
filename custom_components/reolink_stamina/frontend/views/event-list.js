@@ -307,6 +307,7 @@ export class EventList extends HTMLElement {
       if (this.clientWidth === this._width) return this._renderWindow(false);
       this._width = this.clientWidth;
       this._heights.clear();
+      this._offsets = null;
       this._renderWindow(true);
     });
     this._resize.observe(this);
@@ -500,9 +501,15 @@ export class EventList extends HTMLElement {
     this._items = items;
     this._index = new Map(items.map((item, i) => [item.key, i]));
     this._offsets = null;
+    this._range = null;
+    for (const key of this._seen) {
+      if (!this._index.has(key)) {
+        this._seen.delete(key);
+        this._heights.delete(key);
+      }
+    }
     if (!items.length) {
       this._groups = null;
-      this._range = null;
       this._window.replaceChildren();
       this._before.style.height = this._after.style.height = "0px";
     }
@@ -548,10 +555,20 @@ export class EventList extends HTMLElement {
   _renderWindow(force) {
     if (!this._built || !this._items.length) return;
     const offsets = this._layout();
-    const top = this.scrollTop - this._rowsTop();
+    let top = this.scrollTop - this._rowsTop();
     const view = this.clientHeight || 800;
     const range = this._range;
-    if (!force && range && top - OVERSCAN / 3 >= range.top && top + view + OVERSCAN / 3 <= range.bottom) return;
+    if (!force && range &&
+        (range.first === 0 || top - OVERSCAN / 3 >= range.top) &&
+        (range.last === this._items.length - 1 || top + view + OVERSCAN / 3 <= range.bottom)) return;
+    // A patch can insert a whole camera-day above us. Find the old row in the new
+    // offsets before reconciling, or it can fall outside the window and be removed.
+    const anchor = this.scrollTop > 0 ? this._anchor() : null;
+    if (!range) {
+      const index = anchor && this._index.get(anchor.node.__key);
+      if (index != null) top = offsets[index] - (anchor.top - this.getBoundingClientRect().top);
+      top = Math.min(top, Math.max(0, offsets[this._items.length] - view));
+    }
     const first = this._find(top - OVERSCAN);
     const last = this._find(top + view + OVERSCAN);
     // The heading of the first day shown, so that day's sticky label is there to stick.
@@ -559,11 +576,8 @@ export class EventList extends HTMLElement {
     const shown = [];
     if (heading < first) shown.push(this._items[heading]);
     for (let i = first; i <= last; i++) shown.push(this._items[i]);
-    const lift = heading < first ? this._height(this._items[heading]) : 0;
-    const anchor = this._anchor();
-    this._range = { first, last, top: offsets[first], bottom: offsets[last + 1] };
-    this._before.style.height = Math.max(0, offsets[first] - lift) + "px";
-    this._after.style.height = offsets[this._items.length] - offsets[last + 1] + "px";
+    this._range = { first, last };
+    this._space(offsets);
     reconcile(
       this._window,
       shown,
@@ -623,7 +637,10 @@ export class EventList extends HTMLElement {
     }
     if (!changed) return;
     this._offsets = null;
-    const offsets = this._layout();
+    this._space(this._layout());
+  }
+
+  _space(offsets) {
     const { first, last } = this._range;
     const heading = this._items[first].heading;
     const lift = heading < first ? this._height(this._items[heading]) : 0;
@@ -713,6 +730,9 @@ export class EventList extends HTMLElement {
   }
 
   _updateEvent(node, event) {
+    // Moving an existing button during reconciliation restarts its entrance transform,
+    // which would also shift the scroll anchor measured immediately afterwards.
+    if (node.__event) node.classList.remove("enter");
     const refs = node.__refs;
     const store = this._store;
     const selected = String(store.selectedEventId === event.id);

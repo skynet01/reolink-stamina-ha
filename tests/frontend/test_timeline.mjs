@@ -260,3 +260,24 @@ assert.deepEqual(mixed.eventsByDay.flatMap(group => group.events), mixed.events)
 const groups = mixed.eventsByDay;
 mixed._onCalendarMessage({ type: "snapshot", cameras: [] });
 assert.equal(mixed.eventsByDay, groups);
+
+// A patch can move the anchor far beyond the old overscan. The new window must
+// include it on the first render, before a scroll event can arrive.
+const { EventList } = await import("../../custom_components/reolink_stamina/frontend/views/event-list.js");
+const list = Object.assign(Object.create(EventList.prototype), {
+  _built: true, _seen: new Set(["gone"]), _heights: new Map([["gone", 90]]),
+  _guess: { day: 40, event: 80 }, scrollTop: 50000, clientHeight: 500,
+  _rowsTop: () => 0, getBoundingClientRect: () => ({ top: 0 }),
+  _anchor: () => ({ node: { __key: "100" }, top: -10 }),
+  _before: { style: {} }, _after: { style: {} },
+  _window: { children: [], insertBefore() {}, replaceChildren() {} },
+  _createDay: () => ({}), _createEvent: () => ({}), _updateDay() {}, _updateEvent() {}, _measure() {},
+});
+list._setItems(Array.from({ length: 1000 }, (_, i) => ({
+  key: String(i), type: i ? "event" : "day", heading: 0,
+})));
+list._renderWindow(true);
+assert.ok(list._range.first < 100 && list._range.last > 100);
+list._setItems([]);
+assert.equal(list._heights.size, 0);
+assert.equal(list._seen.size, 0);
