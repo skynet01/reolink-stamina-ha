@@ -372,7 +372,12 @@ def create_app() -> Starlette:
         ):
             raise HTTPException(401)
         if request.url.path == "/status":
-            return JSONResponse({"cloud_configured": index.vision.cloud_configured})
+            return JSONResponse(
+                {
+                    "cloud_configured": index.vision.cloud_configured,
+                    "daily_limit": index.vision.daily_limit,
+                }
+            )
         body = bytearray()
         try:
             async with asyncio.timeout(15):

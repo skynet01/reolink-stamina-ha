@@ -74,7 +74,7 @@ class VisualSearch extends HTMLElement {
             onclick: () => this.close() }, icon("mdi:close"))
         ),
         el("div", { class: "row row--tight" }, this._query, this._submit),
-        el("label", { class: "row row--tight" }, this._verify, "Check top matches with a vision model"),
+        el("label", { class: "row row--tight" }, this._verify, el("span", { id: "verify-label" })),
         el("div", { id: "privacy", class: "privacy small dim" })
       ),
       this._status,
@@ -87,9 +87,12 @@ class VisualSearch extends HTMLElement {
     if (!store.options.visual_search) return;
     if (!this._dialog) this._build();
     this._store = store;
-    this.shadowRoot.getElementById("privacy").textContent = store.options.search_cloudflare
-      ? "If checked, Stamina may send your search and up to ten images to Cloudflare."
-      : "Use the vision model on your search host, if available. Cloudflare is off.";
+    const cloud = store.options.search_cloudflare;
+    this.shadowRoot.getElementById("verify-label").textContent = cloud
+      ? "Double-check with Cloudflare" : "Double-check with the local vision model";
+    this.shadowRoot.getElementById("privacy").textContent = cloud
+      ? "Sends this search and its top ten snapshots to Cloudflare, which confirms or rejects each."
+      : "Uses the vision model on your search host, if installed. Nothing leaves your network.";
     this._dialog.showModal();
     this.refresh();
     this._query.select();

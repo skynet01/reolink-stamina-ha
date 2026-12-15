@@ -23,7 +23,7 @@ The service embeds each frame whole and as overlapping square crops along its lo
 As an administrator, open the Stamina panel settings. Hover over an information icon or tap it for setup steps.
 
 - **Home Assistant on a Pi**. Copy the `search_service` directory without any private `.env` file to `/addons/stamina_search`. Refresh the app store and install Stamina Search under Local apps. Select **Enable AI search** and save. Stamina starts the app and handles the connection. The Pi app includes CLIP. It has no bundled Ollama server.
-- **Another computer**. Install the service below. Select **Enable AI search** and **Use an external service**, then enter its address and token. Each host has its own index.
+- **Another computer**. Install the service below. Select **Enable AI search** and **Host AI search processing externally**, then enter its address and token. The service still runs on your network. Each host has its own index.
 
 ## Install on an always-on host
 
@@ -48,11 +48,11 @@ If the host has little memory, start just the index with `docker compose up -d -
 
 ## Optional Cloudflare checks
 
-A normal search stays local. **Check top matches with a vision model** applies to one search. It asks the model whether each of the top ten images shows what you searched for. A yes makes the image a match and a no removes it from the matches. With Cloudflare enabled, the service sends your query and up to ten resized images to Cloudflare. That uses ten of the 100 daily requests. With Cloudflare off, out of quota or unreachable, it asks the local Moondream model. If a model times out or returns nothing, the local ranking still works. Check the recording before relying on a description.
+A normal search stays local. CLIP ranks snapshots by likeness and can be fooled, so a vision model can re-check the top results. **Double-check with Cloudflare** in the search dialog applies to one search and is off by default. The setting in Stamina only allows it. Local search always runs first, then the model is asked whether each of the top ten images shows what you searched for. A yes makes the image a match and a no removes it from the matches. With Cloudflare allowed, the service sends your query and those ten resized images to Cloudflare, which uses ten of the day's checks. With Cloudflare off, out of quota or unreachable, it asks the Moondream model on the search host if Ollama runs there. The Home Assistant app does not include Ollama, so on a Pi the check needs Cloudflare. If a model times out or returns nothing, the local ranking still works. Check the recording before relying on a description.
 
-Use a [Workers Free account](https://developers.cloudflare.com/workers-ai/platform/pricing/). Free accounts stop at the daily allowance. A paid account can incur charges. Stamina cannot verify your billing plan. The cloud model is Mistral Small 3.1. Review [how Workers AI processes images](https://developers.cloudflare.com/workers-ai/platform/data-usage/) before enabling it.
+Use a [Workers Free account](https://developers.cloudflare.com/workers-ai/platform/pricing/). It includes 10,000 neurons a day and stops at that allowance. A paid account can incur charges. Stamina cannot verify your billing plan. The cloud model is Mistral Small 3.1. Only the top snapshots of a checked search are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. Review [how Workers AI processes images](https://developers.cloudflare.com/workers-ai/platform/data-usage/) before enabling it.
 
-If the guide says your host already has credentials, select **Allow Cloudflare vision checks** and save. Otherwise open [Workers AI](https://dash.cloudflare.com/?to=/:account/ai/workers-ai), select **Use REST API** and [copy the account ID and create a token](https://developers.cloudflare.com/workers-ai/get-started/rest-api/). On the Pi, enter both in the Stamina Search app configuration, enable the free plan option and restart the app. On an external host, add these settings to its private `.env` and run `docker compose up -d`. Then enable Cloudflare checks in Stamina. Keep the Cloudflare token separate from the search service token.
+If the guide says your host already has credentials, select **Optional: double-check results with Cloudflare AI** and save. Otherwise open [Workers AI](https://dash.cloudflare.com/?to=/:account/ai/workers-ai), select **Use REST API** and [copy the account ID and create a token](https://developers.cloudflare.com/workers-ai/get-started/rest-api/). On the Pi, enter both in the Stamina Search app configuration, enable the free plan option and restart the app. On an external host, add these settings to its private `.env` and run `docker compose up -d`. Then enable Cloudflare checks in Stamina. Keep the Cloudflare token separate from the search service token.
 
 ```dotenv
 STAMINA_CF_FREE_PLAN=true
@@ -61,7 +61,7 @@ STAMINA_CF_API_TOKEN=replace_with_api_token
 STAMINA_CF_DAILY_LIMIT=100
 ```
 
-The service counts requests, including failed attempts, separately from Cloudflare's neuron allowance. It allows at most 100 image requests per UTC day. A quota error or HTTP 429 stops cloud checks until midnight UTC. Set the limit to zero to disable cloud checks. Changing the account to a paid plan requires turning cloud checks off first to avoid charges.
+The service counts requests, including failed attempts, separately from Cloudflare's neuron allowance. It allows at most 100 image requests per UTC day, or fewer with `STAMINA_CF_DAILY_LIMIT`. The settings dialog shows the host's limit. A quota error or HTTP 429 stops cloud checks until midnight UTC. Set the limit to zero to disable cloud checks. Changing the account to a paid plan requires turning cloud checks off first to avoid charges.
 
 ## Turn it off
 

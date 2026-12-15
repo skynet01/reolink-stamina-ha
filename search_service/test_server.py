@@ -84,8 +84,9 @@ class SearchTest(TestCase):
     def test_status(self):
         """Only the paired client can check whether Cloudflare is configured."""
         self.vision.cloud_configured = True
+        self.vision.daily_limit = 60
         resp = self.client.post("/status", json={})
-        self.assertEqual(resp.json(), {"cloud_configured": True})
+        self.assertEqual(resp.json(), {"cloud_configured": True, "daily_limit": 60})
         self.assertEqual(
             self.client.post("/status", headers={"Authorization": ""}).status_code, 401
         )

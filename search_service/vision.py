@@ -76,6 +76,11 @@ class Vision:
             self._local = ""
 
     @property
+    def daily_limit(self) -> int:
+        """Return the most cloud checks allowed per UTC day."""
+        return self._limit if self._cloud else 0
+
+    @property
     def cloud_configured(self) -> bool:
         """Report configuration only, without a paid probe or account details."""
         return bool(self._cloud)

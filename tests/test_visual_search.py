@@ -262,7 +262,9 @@ async def test_endpoint_validation():
 
 
 async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_search):
-    setup_search.data.search.post = AsyncMock(return_value={"cloud_configured": True})
+    setup_search.data.search.post = AsyncMock(
+        return_value={"cloud_configured": True, "daily_limit": 60}
+    )
     client = await hass_ws_client(hass)
     cmd = {"type": f"{DOMAIN}/search_settings"}
     await client.send_json_auto_id(cmd)
@@ -270,6 +272,12 @@ async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_searc
     assert TOKEN not in str(reply)
     assert reply["result"]["search_external"]
     assert reply["result"]["cloud_configured"]
+    assert reply["result"]["cloud_daily_limit"] == 60
+    # An older service reports no cap, and nothing invalid passes through.
+    for status in ({"cloud_configured": True}, {"daily_limit": True}, {"daily_limit": 500}):
+        setup_search.data.search.post.return_value = status
+        await client.send_json_auto_id(cmd)
+        assert "cloud_daily_limit" not in (await client.receive_json())["result"]
     settings = {"visual_search": True, "search_external": False, "search_cloudflare": False}
     with patch("custom_components.reolink_stamina.search_settings._pair", return_value="b" * 64):
         await client.send_json_auto_id({**cmd, "settings": settings})

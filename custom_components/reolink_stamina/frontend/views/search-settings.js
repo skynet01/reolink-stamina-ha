@@ -1,6 +1,12 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { SHARED } from "../theme.js";
 
+/** The setup guide for running the search engine on another computer. */
+export const SEARCH_SETUP_URL = "https://github.com/skynet01/stamina-search";
+const DATA_USAGE_URL = "https://developers.cloudflare.com/workers-ai/platform/data-usage/";
+const PRICING_URL = "https://developers.cloudflare.com/workers-ai/platform/pricing/";
+const USAGE_URL = "https://dash.cloudflare.com/?to=/:account/ai/workers-ai";
+
 const guides = {
   visual_search: [
     "Copy the search_service folder to /addons/stamina_search on the Pi. Refresh the Home Assistant app store and install Stamina Search from Local apps.",
@@ -9,7 +15,7 @@ const guides = {
     "Turning search off clears the saved connection. It leaves existing snapshots on the search host.",
   ],
   search_external: [
-    "Run Stamina Search on an always-on computer. In search_service, set STAMINA_BIND_IP and STAMINA_SEARCH_TOKEN in .env.",
+    "Follow the setup guide to run Stamina Search in Docker on an always-on computer. In search_service, set STAMINA_BIND_IP and STAMINA_SEARCH_TOKEN in .env.",
     "Generate a private token with openssl rand -hex 32. Run docker compose up -d --build.",
     "Enter the service address and the same token here. Use HTTPS or a trusted private LAN.",
     "This service receives detection snapshots. An Ollama or OpenAI address alone cannot index recordings.",
@@ -17,7 +23,22 @@ const guides = {
 };
 
 const cloudLink = (text, href) => el("a", { text, href, target:"_blank", rel:"noopener noreferrer" });
-const workers = () => cloudLink("Workers AI", "https://dash.cloudflare.com/?to=/:account/ai/workers-ai");
+const workers = () => cloudLink("Workers AI", USAGE_URL);
+
+/** What each option means, shown under it rather than only behind the (i). */
+function cloudHints(limit) {
+  const cap = limit ? `at most ${limit} checks a day` : "at most 100 checks a day by default";
+  return el("ul", {class:"hints small dim"},
+    el("li", {text:"After the local search ranks your snapshots, a larger vision model at Cloudflare looks at the top ones and confirms or rejects each."}),
+    el("li", {text:"The local model ranks by likeness and can be fooled. The vision model reads the picture."}),
+    el("li", {text:"Local search always runs. This only re-checks its top results. Without Cloudflare, the check uses the Moondream model on your search host if Ollama runs there. The Home Assistant app does not include it."}),
+    el("li", {text:"This setting only allows the check. Each search has its own Double-check with Cloudflare box, off by default."}),
+    el("li", {}, "Only that search's words and its top ten snapshots are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. ",
+      cloudLink("Data usage", DATA_USAGE_URL)),
+    el("li", {}, `Workers Free includes 10,000 neurons a day, and Stamina allows ${cap} to stay inside it. Paid plans can charge for extra use. `,
+      cloudLink("Check pricing", PRICING_URL), " or ", cloudLink("view usage", USAGE_URL), "."),
+  );
+}
 
 function cloudSteps(external, configured) {
   const setup = configured ? [
@@ -35,11 +56,8 @@ function cloudSteps(external, configured) {
   ];
   return [
     ...setup,
-    ["Select ", el("b",{text:"Allow Cloudflare vision checks"}), " here and save."],
-    ["Open Search footage, enter a description and check ", el("b",{text:"Check top matches with a vision model"}), ". Look for Cloudflare on the results."],
-    ["Workers Free includes 10,000 neurons a day. Paid plans can charge for extra usage. ",
-      cloudLink("Check pricing", "https://developers.cloudflare.com/workers-ai/platform/pricing/"),
-      " or ", cloudLink("view usage", "https://dash.cloudflare.com/?to=/:account/ai/workers-ai"), "."],
+    ["Select ", el("b",{text:"Optional: double-check results with Cloudflare AI"}), " here and save."],
+    ["Open Search footage, enter a description and check ", el("b",{text:"Double-check with Cloudflare"}), ". Look for Cloudflare on the results."],
   ];
 }
 
@@ -53,7 +71,11 @@ dialog::backdrop { background:rgba(0,0,0,.42); }
 header, .option, footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 header { margin-bottom:8px; }
 .option { min-height:46px; border-top:1px solid var(--rv-line); }
-.option label { cursor:pointer; flex:1; display:flex; align-items:center; gap:10px; min-height:42px; }
+.option label { cursor:pointer; flex:1; display:flex; align-items:center; gap:10px; min-height:42px; font-weight:600; }
+.hint, .hints { margin:-4px 0 10px 27px; line-height:1.4; }
+.hints { padding-left:16px; margin-top:4px; }
+.hints li+li { margin-top:4px; }
+.hint a, .hints a { color:var(--rv-accent); text-decoration:underline; }
 input[type=checkbox] { accent-color:var(--rv-accent); margin:0; width:17px; height:17px; }
 input:not([type=checkbox]) { display:block; width:100%; background:var(--rv-surface-sunken); color:inherit;
   border:1px solid var(--rv-line); border-radius:var(--rv-radius-sm); font:inherit; padding:8px; margin:4px 0 12px; box-sizing:border-box; }
@@ -97,9 +119,14 @@ class SearchSettings extends HTMLElement {
     this._token = el("input", {type:"password", autocomplete:"new-password", minlength:32, maxlength:256});
     this._fields = el("div", {}, el("label", {}, "Service address", this._url),
       el("label", {}, "Service token", this._token));
-    this._details = el("div", {}, option("search_external", "Use an external service"), this._fields,
-      option("search_cloudflare", "Allow Cloudflare vision checks"),
-      el("p", {class:"small dim", text:"Cloudflare receives up to ten images and your query only when you ask it to check matches."}));
+    this._cloudHints = el("div");
+    this._details = el("div", {},
+      option("search_external", "Host AI search processing externally"),
+      el("p", {class:"hint small dim"}, "Run the search engine in Docker on another always-on computer, for example when Home Assistant runs on a Pi that is too slow. It still stays on your network. ",
+        cloudLink("Setup guide", SEARCH_SETUP_URL)),
+      this._fields,
+      option("search_cloudflare", "Optional: double-check results with Cloudflare AI"),
+      this._cloudHints);
     this._error = el("div", {role:"alert"});
     this._save = el("button", {type:"submit", class:"btn btn--primary", text:"Save"});
     this._dialog = el("dialog", {"aria-labelledby":"settings-title",
@@ -112,7 +139,9 @@ class SearchSettings extends HTMLElement {
     }, el("form", {onsubmit: (e) => { e.preventDefault(); this._submit(); }},
       el("header", {}, el("h2", {id:"settings-title",class:"h2",text:"AI search"}),
         el("button", {type:"button",class:"icon-btn","aria-label":"Close", onclick:()=>this._dialog.close()}, icon("mdi:close"))),
-      option("visual_search", "Enable AI search"), this._details, this._error,
+      option("visual_search", "Enable AI search"),
+      el("p", {class:"hint small dim", text:"Find moments in your footage by describing them. The AI runs on your own hardware. Snapshots and searches are not sent anywhere unless you turn on the optional Cloudflare check below."}),
+      this._details, this._error,
       el("footer", {}, el("button", {type:"button",class:"link",text:"All integration settings",
         onclick:()=>{ this._dialog.close(); this._navigate(); }}), this._save)), this._guide);
     this.shadowRoot.append(this._dialog);
@@ -164,6 +193,7 @@ class SearchSettings extends HTMLElement {
     try { values = await this._request(); } catch { navigate(); return; }
     for (const [key,input] of Object.entries(this._inputs)) input.checked = values[key];
     this._configured = values.cloud_configured;
+    this._cloudHints.replaceChildren(cloudHints(values.cloud_daily_limit));
     this._savedExternal = values.search_external;
     this._savedURL = this._url.value = values.search_url || "";
     this._token.placeholder = values.search_url ? "Leave blank to keep the saved token" : "";

@@ -38,7 +38,8 @@ export const FEATURES = [
     text:
       'Try "cat in the morning" or "car arriving home". AI ranks detection snapshots from ' +
       "the cameras and dates you picked, with the camera's own vehicle, animal or person " +
-      "detections first. When nothing fits, it says so. Open a result to play the recording " +
+      "detections first. When nothing fits, it says so. The AI runs on your own hardware. " +
+      "Open a result to play the recording " +
       "at that moment.",
     where:
       "Once AI search is enabled, choose <b>Search footage</b> in the header. " +

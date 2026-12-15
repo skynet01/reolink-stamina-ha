@@ -119,6 +119,9 @@ async def ws_search_settings(
             async with asyncio.timeout(2):
                 status = await data.search.post("status", {})
             result["cloud_configured"] = status.get("cloud_configured") is True
+            limit = status.get("daily_limit")
+            if isinstance(limit, int) and not isinstance(limit, bool) and 0 <= limit <= 100:
+                result["cloud_daily_limit"] = limit
         except (TimeoutError, ClientError, ValueError, AttributeError):
             pass
     if result[CONF_EXTERNAL]:
