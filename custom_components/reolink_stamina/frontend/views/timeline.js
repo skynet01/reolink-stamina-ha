@@ -58,9 +58,8 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .ruler:has(.rail:hover) .rail:not(:hover) { opacity:.45; }
 .ruler.multi .tick { pointer-events:none; }
 .ruler.multi .tick::before { display:none; }
-.ruler.multi .tick span { z-index:1; padding:1px 3px; font-size:10px; border-radius:3px;
-  background:color-mix(in srgb,var(--rv-surface) 86%,transparent); }
-.ruler.multi:has(.rail:hover) .tick span { opacity:.38; }
+.ruler.multi .tick span { z-index:4; padding:2px 4px; font-size:10px; border-radius:4px;
+  background:var(--rv-surface); color:var(--rv-text); box-shadow:0 0 0 1px var(--rv-line); }
 .camera-tip { position:absolute; z-index:3; pointer-events:none; width:max-content;
   max-width:calc(100% - 10px); box-sizing:border-box; overflow-wrap:anywhere;
   padding:4px 7px; border-radius:var(--rv-radius-sm); border:1px solid var(--rv-line);
@@ -85,6 +84,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tag.lane .chip { flex:none; pointer-events:none; transform:scale(var(--fit)); transition:transform 120ms ease; }
 .tag.lane:is(:hover,:focus-visible,[aria-expanded="true"]) { z-index:3; }
 .tag.lane:not(.dot):is(:hover,:focus-visible,[aria-expanded="true"]) .chip { transform:scale(1.15); }
+.tag.dot:is(:hover,:focus-visible) .chip { transform:scale(2.5); }
 .tag.dot { height:12px; margin-top:5px; }
 .tag.dot .chip { width:var(--thickness); height:var(--thickness); background:currentColor; border:none;
   box-shadow:0 0 0 1px var(--rv-surface); outline:none; transform:none; }
@@ -100,23 +100,17 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   box-shadow:var(--rv-shadow); cursor:default; font:12px system-ui,sans-serif; }
 .pop[hidden] { display:none; }
 .pop strong { display:block; padding:2px 4px; overflow-wrap:anywhere; }
-.hit { display:grid; grid-template-columns:18px minmax(0,1fr) auto; align-items:center; gap:6px;
-  width:100%; min-height:28px; padding:0 4px; color:inherit; background:none; border:0;
+.hit { display:grid; grid-template-columns:18px minmax(0,1fr); align-items:center; gap:1px 6px;
+  width:100%; min-height:28px; padding:4px; color:inherit; background:none; border:0;
   border-radius:6px; font:inherit; text-align:left; cursor:pointer; }
 .hit:hover, .hit:focus-visible { background:color-mix(in srgb,currentColor 8%,transparent); }
-.hit .chip { width:18px; height:18px; padding:0; justify-content:center; }
-.hit .icon { --mdc-icon-size:13px; width:13px; height:13px; }
-.hit span:not(.chip) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.hit time { font:11px ui-monospace,monospace; }
-.hit small { display:block; font-size:10px; color:var(--rv-text-dim); }
-.hit.approx time, .note { color:var(--rv-text-dim); }
-.note { padding:2px 4px; font-size:11px; }
-.note { border-top:1px solid var(--rv-line); margin-top:2px; padding-top:4px; }
-@container (max-width: 215px) {
-  .hit { grid-template-columns:18px minmax(0,1fr); gap:1px 6px; padding-block:4px; }
-  .hit .chip { grid-row:span 2; }
-  .hit time { grid-column:2; }
-}
+.hit .chip { width:18px; height:18px; padding:0; display:grid; place-items:center; }
+.hit .icon, .tag .icon { display:grid; place-items:center; line-height:0; }
+.hit .icon { --mdc-icon-size:14px; width:14px; height:14px; }
+.hit .title { line-height:18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hit time { grid-column:2; font:11px ui-monospace,monospace; }
+.hit small { grid-column:2; font-size:10px; color:var(--rv-text-dim); }
+.hit.approx time { color:var(--rv-text-dim); }
 @media (pointer: coarse) { .hit { min-height:34px; } }
 footer { display:flex; justify-content:space-between; align-items:center; padding:0 2px;
   border-top:1px solid var(--rv-line); font-size:12px; }
@@ -158,6 +152,7 @@ class RecordingTimeline extends HTMLElement {
       onpointerdown: (e) => this._down(e),
       onpointerover: (e) => this._hover(e),
       onpointerleave: () => {
+        this._cancelHover();
         this._tip.hidden = true;
         if (!this._pinned) this._closeSoon();
       },
@@ -356,6 +351,7 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _key(e) {
+    if (e.key === "Escape") this._cancelHover();
     if (e.target !== this._track) return;
     const step = e.shiftKey ? MINUTE : 1000;
     const target = {
@@ -480,9 +476,24 @@ class RecordingTimeline extends HTMLElement {
       this._tip.style.top = (y > h + 14 ? y - h - 10 : y + 10) + "px";
     }
     const tag = e.target.closest(".tag");
-    if (tag) this._showPop(tag.dataset.key, false);
-    else if (e.target.closest(".pop")) clearTimeout(this._popTimer);
-    else if (!this._pinned) this._closeSoon();
+    const key = tag?.dataset.key;
+    if (this._hoverKey !== key) this._cancelHover();
+    if (key) {
+      clearTimeout(this._popTimer);
+      if (this._popKey === key || this._hoverKey === key) return;
+      this._closePop();
+      this._hoverKey = key;
+      this._hoverTimer = setTimeout(() => {
+        this._cancelHover();
+        if (this._tags.get(key)?.node.matches(":hover")) this._showPop(key, false);
+      }, 350);
+    } else if (e.target.closest(".pop")) clearTimeout(this._popTimer);
+    else if (!this._pinned && this._popKey) this._closeSoon();
+  }
+
+  _cancelHover() {
+    clearTimeout(this._hoverTimer);
+    this._hoverKey = undefined;
   }
 
   _blurred(e) {
@@ -514,6 +525,7 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _closePop() {
+    this._cancelHover();
     clearTimeout(this._popTimer);
     document.removeEventListener("keydown", this._escape, true);
     document.removeEventListener("pointerdown", this._outside, true);
@@ -528,6 +540,8 @@ class RecordingTimeline extends HTMLElement {
 
   /** Every instant in a tag, newest first like the ruler, each one a way to play it. */
   _showPop(key, pinned) {
+    this._cancelHover();
+    this._tip.hidden = true;
     clearTimeout(this._popTimer);
     const shown = this._tags.get(key);
     if (!shown) return;
@@ -544,12 +558,12 @@ class RecordingTimeline extends HTMLElement {
           onclick: () => this._play(hit),
         },
           el("span", { class: "chip", dataset: { tone: meta.tone } }, icon(meta.icon)),
-          el("span", { text: meta.label }, !hit.exact && el("small", { text: "Recording start" })),
+          el("span", { class:"title", text: meta.label }),
+          !hit.exact && el("small", { text: "Recording start" }),
           el("time", { datetime: new Date(hit.time).toISOString(), text: this._clocks.seconds.format(hit.time) }));
       });
-      const note = !tag.exact && el("div", { class: "note", text: "Exact time not known, so shown at the recording's start." });
       const camera = this._lanes.length > 1 ? [el("strong", { text: tag.row.camera })] : [];
-      this._pop.replaceChildren(...camera, ...rows, ...(note ? [note] : []));
+      this._pop.replaceChildren(...camera, ...rows);
       this._pop.scrollTop = 0;
     }
     this._pinned = pinned;
@@ -572,6 +586,19 @@ class RecordingTimeline extends HTMLElement {
     // Its whole list, measured in place: redrawn every second while playing, and hiding it
     // to measure would throw away how far it has been scrolled.
     const size = Math.min(280, pop.scrollHeight + 2);
+    const box = this._track.getBoundingClientRect();
+    const side = Math.min(220, window.innerWidth - box.right - 16);
+    if (pop.showPopover && side >= 150 && !this._pinned) {
+      if (!this._lifted) pop.setAttribute("popover", "manual");
+      Object.assign(pop.style, {
+        position:"fixed", margin:"0", right:"auto", bottom:"auto",
+        left: box.right + 8 + "px", width: side + "px", maxHeight:"min(280px, 90dvh)",
+      });
+      if (!this._lifted) pop.showPopover();
+      this._lifted = true;
+      pop.style.top = Math.max(6, Math.min(box.top + tag.top - 8, window.innerHeight - pop.offsetHeight - 6)) + "px";
+      return;
+    }
     const height = this._track.clientHeight;
     const below = tag.top + CHIP + 4;
     const above = tag.top - size - 4;
@@ -582,7 +609,6 @@ class RecordingTimeline extends HTMLElement {
       pop.style.maxHeight = Math.max(40, height - 8) + "px";
       pop.style.top = Math.max(4, Math.min(height - pop.offsetHeight - 4, below)) + "px";
     } else {
-      const box = this._track.getBoundingClientRect();
       const tagTop = box.top + tag.top;
       const view = window.visualViewport?.height || window.innerHeight;
       const roomAbove = tagTop - 8;
@@ -667,7 +693,17 @@ class RecordingTimeline extends HTMLElement {
         tags.push(tag);
       }
     }
-    if (!multi) nodes.push(this._leaders(tags, y));
+    // Keep the opaque clock clear of markers on the leftmost lanes.
+    if (multi) {
+      const markers = tags.filter((tag) => tag.x < 80).map((tag) => tag.top + CHIP / 2);
+      for (const tick of nodes) {
+        if (!tick.classList.contains("tick")) break;
+        const at = parseFloat(tick.style.top);
+        const shift = [0, -17, 17, -34, 34].find((dy) =>
+          markers.every((pos) => Math.abs(at + dy - pos) >= (this._pitch < 18 ? 14 : 20)));
+        if (shift) tick.firstChild.style.transform = `translateY(${shift}px)`;
+      }
+    } else nodes.push(this._leaders(tags, y));
     const shown = new Map();
     for (const tag of tags) {
       const key = `${tag.hit.row.id}|${tag.hit.kind}|${tag.hit.time}`;
