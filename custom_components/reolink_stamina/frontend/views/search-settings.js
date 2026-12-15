@@ -35,15 +35,18 @@ const workers = () => cloudLink("Workers AI", USAGE_URL);
 function cloudHints(limit) {
   const cap = limit === 0 ? "Cloudflare checks are disabled on this host."
     : `Stamina allows up to ${limit ?? 100} image checks a day. Cloudflare measures usage separately.`;
-  return el("ul", {class:"hints small dim"},
-    el("li", {text:"After the local search ranks your snapshots, a larger vision model at Cloudflare looks at the top ones and confirms or rejects each."}),
-    el("li", {text:"The local model ranks by likeness and can be fooled. The vision model reads the picture."}),
-    el("li", {text:"Local search always runs. This only re-checks its top results. Without Cloudflare, the check uses the Moondream model on your search host if Ollama runs there. The Home Assistant app does not include it."}),
-    el("li", {text:"This setting only allows the check. Each search has its own Double-check with Cloudflare box, off by default."}),
-    el("li", {}, "Only that search's words and its top ten snapshots are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. ",
-      cloudLink("Data usage", DATA_USAGE_URL)),
-    el("li", {}, `${cap} Paid plans can charge for extra use. `,
-      cloudLink("Check pricing", PRICING_URL), " or ", cloudLink("view usage", USAGE_URL), "."),
+  return el("div", {},
+    el("p", {class:"hint small dim", text:"After the local search ranks your snapshots, a larger vision model at Cloudflare looks at the top ones and confirms or rejects each."}),
+    el("details", {class:"more small dim"}, el("summary", {text:"Read more"}),
+      el("ul", {class:"hints"},
+        el("li", {text:"The local model ranks by likeness and can be fooled. The vision model reads the picture."}),
+        el("li", {text:"Local search always runs. This only re-checks its top results. Without Cloudflare, the check uses the Moondream model on your search host if Ollama runs there. The Home Assistant app does not include it."}),
+        el("li", {text:"This setting only allows the check. Each search has its own Double-check with Cloudflare box, off by default."}),
+        el("li", {}, "Only that search's words and its top ten snapshots are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. ",
+          cloudLink("Data usage", DATA_USAGE_URL)),
+        el("li", {}, `${cap} Paid plans can charge for extra use. `,
+          cloudLink("Check pricing", PRICING_URL), " or ", cloudLink("view usage", USAGE_URL), "."),
+      )),
   );
 }
 
@@ -79,8 +82,11 @@ header, .option, footer { display:flex; align-items:center; justify-content:spac
 header { margin-bottom:8px; }
 .option { min-height:46px; border-top:1px solid var(--rv-line); }
 .option label { cursor:pointer; flex:1; display:flex; align-items:center; gap:10px; min-height:42px; font-weight:600; }
-.hint, .hints { margin:-4px 0 10px 27px; line-height:1.4; }
-.hints { padding-left:16px; margin-top:4px; }
+.hint { margin:-4px 0 10px 27px; line-height:1.4; }
+.hints { line-height:1.4; }
+.hints { padding-left:16px; margin:4px 0 0; }
+.more { margin:-6px 0 10px 27px; }
+.more summary { cursor:pointer; color:var(--rv-accent); width:max-content; padding:4px 0; }
 .hints li+li { margin-top:4px; }
 .hint a, .hints a { color:var(--rv-accent); text-decoration:underline; }
 input[type=checkbox] { accent-color:var(--rv-accent); margin:0; width:17px; height:17px; }
