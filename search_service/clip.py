@@ -15,6 +15,39 @@ _RC = re.compile(
 )
 
 
+# Captions that fit almost any camera frame. Subtracting their mean from a query removes the
+# part of every score that only says "this is a photo", which otherwise lets a few busy
+# frames rank first for unrelated or nonsense searches.
+_GENERIC = ("a photo", "a security camera photo", "an image", "a picture of a place")
+_PAD = (123, 117, 104)
+
+
+def views(frame: Image.Image) -> list[Image.Image]:
+    """Return the whole frame plus overlapping square crops along its long side.
+
+    A car at the edge of a widescreen frame is a few pixels once the frame is padded to
+    224x224. Full-height squares magnify it by the aspect ratio. 16:9 gives three crops, 4:3
+    two, a 32:9 dual-lens panorama five. Square frames get four overlapping quadrants.
+    Cost: one encoder pass per view, so a 16:9 frame costs 4x a single embedding (about
+    60 ms on an M4 Mac mini, roughly 1 s on a Raspberry Pi 5 at two threads).
+    """
+    width, height = frame.size
+    whole = ImageOps.pad(frame, (224, 224), color=_PAD)
+    side, length = min(width, height), max(width, height)
+    if length < 1.2 * side:
+        side = round(0.6 * side)
+        return [whole] + [
+            frame.crop((x, y, x + side, y + side))
+            for x in (0, width - side)
+            for y in (0, height - side)
+        ]
+    count = min(5, round(length / side) + 1)
+    offsets = [round(i * (length - side) / (count - 1)) for i in range(count)]
+    if width >= height:
+        return [whole] + [frame.crop((x, 0, x + side, side)) for x in offsets]
+    return [whole] + [frame.crop((0, y, side, y + side)) for y in offsets]
+
+
 def _weights(name: str, revision: str) -> dict:
     return {
         "model_name": name,
@@ -42,10 +75,15 @@ class Clip:
         )
 
     def image(self, frame: Image.Image) -> np.ndarray:
-        """Embed a frame with the visual encoder."""
-        # Pad first so CLIP's square center crop preserves the edges of widescreen footage.
-        square = ImageOps.pad(frame, (224, 224), color=(123, 117, 104))
-        return next(iter(self.images.embed([square])))
+        """Embed the padded whole frame and its crops as rows, the whole frame first."""
+        return np.stack(list(self.images.embed(views(frame))))
+
+    def neutral(self) -> np.ndarray:
+        """Return the mean of the generic captions, computed once."""
+        if not hasattr(self, "_neutral"):
+            vectors = np.stack(list(self.texts.embed(list(_GENERIC))))
+            self._neutral = (vectors / np.linalg.norm(vectors, axis=1, keepdims=True)).mean(axis=0)
+        return self._neutral
 
     def text(self, query: str) -> np.ndarray:
         """Embed the query with the matching text encoder, helped by at most one extra prompt."""

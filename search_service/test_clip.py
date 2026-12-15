@@ -3,8 +3,9 @@
 from unittest import TestCase
 
 import numpy as np
+from PIL import Image
 
-from search_service.clip import Clip
+from search_service.clip import Clip, views
 
 
 class _Encoder:
@@ -56,3 +57,31 @@ class QueryExpansionTest(TestCase):
         self.assertAlmostEqual(float(np.linalg.norm(vector)), 1, places=6)
         self.assertAlmostEqual(float(vector[0]), float(vector[1]), places=6)
         self.assertEqual(len(self.clip.texts.batches), 1)
+
+
+class ViewsTest(TestCase):
+    """Crop geometry for the camera shapes Reolink ships, without model weights."""
+
+    def test_crops_follow_the_long_side(self):
+        """Full-height squares for widescreen, quadrants for square frames."""
+        for size, crops in {
+            (640, 360): [(0, 0, 360, 360), (140, 0, 500, 360), (280, 0, 640, 360)],
+            (640, 480): [(0, 0, 480, 480), (160, 0, 640, 480)],
+            (1536, 432): 5,
+            (480, 640): [(0, 0, 480, 480), (0, 160, 480, 640)],
+            (500, 500): [
+                (0, 0, 300, 300),
+                (0, 200, 300, 500),
+                (200, 0, 500, 300),
+                (200, 200, 500, 500),
+            ],
+        }.items():
+            frame = Image.new("RGB", size)
+            frame.crop = lambda box: box
+            result = views(frame)
+            self.assertEqual(result[0].size, (224, 224))
+            boxes = result[1:]
+            if isinstance(crops, int):
+                self.assertEqual(len(boxes), crops)
+            else:
+                self.assertEqual(boxes, crops)

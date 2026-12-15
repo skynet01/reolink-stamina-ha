@@ -2,12 +2,14 @@
 
 import asyncio
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager, closing, suppress
 from hmac import compare_digest
 from io import BytesIO
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 from threading import Lock
 from time import time
@@ -23,10 +25,23 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .clip import Clip
+from .labels import KIND, query_kinds
 from .vision import Vision
 
 Camera = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Timestamp = Annotated[int, Field(ge=0, le=2**40)]
+Kind = Annotated[str, StringConstraints(pattern=KIND.pattern)]
+
+# 0: one float32 whole-frame vector. 1: float16 rows, the whole frame then its crops.
+_LAYOUT = 1
+# Robust z-score, per query, that a frame must reach to count as a match without a label.
+# Measured on real footage: nonsense queries peaked at 3.4, true cats scored about 5.
+_MATCH_Z = 4.5
+# The z-score needs a population. Below this many frames every result stays unjudged.
+_MIN_POPULATION = 30
+_POPULATION = 2000
+_VERIFY = 10
+_VERIFY_SECONDS = 100
 
 
 class _Payload(BaseModel):
@@ -37,6 +52,7 @@ class _Frame(_Payload):
     camera: Camera
     at: Timestamp
     image: str
+    kinds: list[Kind] = Field(default_factory=list, max_length=16)
 
 
 class _Window(_Payload):
@@ -44,6 +60,8 @@ class _Window(_Payload):
     camera: Camera
     start: Timestamp
     end: Timestamp
+    # Detection spans from Home Assistant's journal: [first second, last second, kind].
+    detections: list[tuple[Timestamp, Timestamp, Kind]] = Field(default_factory=list, max_length=64)
 
 
 class _Search(_Payload):
@@ -54,6 +72,7 @@ class _Search(_Payload):
 
 
 def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
+    """Return the frame for CLIP and a smaller JPEG to keep."""
     try:
         raw = b64decode(encoded, validate=True)
         if len(raw) > 4 * 1024**2:
@@ -65,19 +84,41 @@ def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
             image = source.convert("RGB")
         # Re-encoding also drops camera metadata before any external model sees the frame.
         image.info.clear()
+        # CLIP sees the 640px frame. The 320px copy keeps a week of busy cameras near
+        # 330 MB and is still enough for the result list and the vision check.
+        stored = image.copy()
+        stored.thumbnail((320, 320))
         buffer = BytesIO()
-        image.save(buffer, "JPEG", quality=80)
+        stored.save(buffer, "JPEG", quality=65, optimize=True)
         return image, buffer.getvalue()
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise HTTPException(400, "Invalid JPEG") from error
 
 
-def _verdict(match: dict) -> int:
-    """Promote positive checks and keep uncertain matches above explicit rejections."""
-    label, separator, _ = match["description"].partition(":")
-    if match["provider"] != "cloudflare" or not separator:
-        return 0
-    return {"YES": 2, "MAYBE": 1, "NO": -1}.get(label.strip().upper(), 0)
+def _vectors(blob: bytes, layout: int) -> np.ndarray:
+    if layout == 0:
+        return np.frombuffer(blob, dtype="<f4").reshape(1, -1)
+    return np.frombuffer(blob, dtype="<f2").reshape(-1, 512).astype(np.float32)
+
+
+def _answer(match: dict) -> int:
+    """Read the yes or no the vision prompt asks for: 1, -1, or 0 for anything else."""
+    first = re.match(r"\W*([a-z]+)", match["description"].lower())
+    return {"yes": 1, "no": -1}.get(first.group(1) if first else "", 0)
+
+
+class _Scale:
+    """Median and spread of one view's scores over recent frames, for a robust z-score."""
+
+    def __init__(self, scores: list[float]):
+        self.ready = len(scores) >= _MIN_POPULATION
+        values = np.array(scores or [0.0])
+        self.median = float(np.median(values))
+        spread = 1.4826 * float(np.median(np.abs(values - self.median)))
+        self.spread = max(spread, 0.25 * float(values.std()), 1e-6)
+
+    def z(self, score: float) -> float:
+        return (score - self.median) / self.spread
 
 
 class _Index:
@@ -89,7 +130,7 @@ class _Index:
         self.encoding = Lock()
         self.verifying = Lock()
         path.touch(mode=0o600, exist_ok=True)
-        with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS frames (
                     camera TEXT NOT NULL, at INTEGER NOT NULL, vector BLOB NOT NULL,
@@ -97,6 +138,12 @@ class _Index:
                 );
                 CREATE INDEX IF NOT EXISTS expiry ON frames(at);
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(frames)")}
+            # Rows from before labels keep an empty kind list and the old vector layout.
+            if "kinds" not in columns:
+                db.execute("ALTER TABLE frames ADD COLUMN kinds TEXT NOT NULL DEFAULT ''")
+            if "layout" not in columns:
+                db.execute("ALTER TABLE frames ADD COLUMN layout INTEGER NOT NULL DEFAULT 0")
         self.expire()
 
     def expire(self) -> None:
@@ -104,17 +151,47 @@ class _Index:
             db.execute("PRAGMA secure_delete=ON")
             db.execute("DELETE FROM frames WHERE at < ?", (int(time()) - self.retention,))
 
+    def reembed(self) -> int:
+        """Bring older rows to the current vector layout from their saved JPEGs."""
+        done = 0
+        while True:
+            with closing(sqlite3.connect(self.path)) as db:
+                rows = db.execute(
+                    "SELECT camera, at, jpeg FROM frames WHERE layout < ? LIMIT 32", (_LAYOUT,)
+                ).fetchall()
+            if not rows:
+                return done
+            for camera, at, jpeg in rows:
+                try:
+                    with Image.open(BytesIO(jpeg)) as source, self.encoding:
+                        vector = self.model.image(source.convert("RGB")).astype("<f2").tobytes()
+                except (OSError, ValueError):
+                    vector = None
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    if vector is None:
+                        # An image that no longer decodes can neither be searched nor shown.
+                        db.execute("DELETE FROM frames WHERE camera=? AND at=?", (camera, at))
+                        continue
+                    # A frame indexed again meanwhile already has the new layout.
+                    db.execute(
+                        "UPDATE frames SET vector=?, layout=? "
+                        "WHERE camera=? AND at=? AND layout < ?",
+                        (vector, _LAYOUT, camera, at, _LAYOUT),
+                    )
+                done += 1
+
     def add(self, frame: _Frame) -> dict:
         now = int(time())
         if not now - self.retention <= frame.at <= now + 60:
             raise HTTPException(400, "Timestamp outside retention period")
         with self.encoding:
             image, jpeg = _thumbnail(frame.image)
-            vector = self.model.image(image).astype("<f4").tobytes()
+            vector = self.model.image(image).astype("<f2").tobytes()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
-                "INSERT OR REPLACE INTO frames VALUES (?, ?, ?, ?)",
-                (frame.camera, frame.at, vector, jpeg),
+                "INSERT OR REPLACE INTO frames (camera, at, vector, jpeg, kinds, layout) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (frame.camera, frame.at, vector, jpeg, ",".join(sorted(set(frame.kinds))), _LAYOUT),
             )
         return {"indexed": True}
 
@@ -124,60 +201,126 @@ class _Index:
         ):
             raise HTTPException(400, "Invalid windows")
         with self.encoding:
-            query = self.model.text(request.query)
+            text = self.model.text(request.query)
+            query = text - self.model.neutral()
+        wanted = query_kinds(request.query)
+
+        def scores(vectors: np.ndarray) -> tuple[float, float | None]:
+            values = vectors @ query
+            return float(values[0]), float(values[1:].max()) if len(values) > 1 else None
 
         cutoff = int(time()) - self.retention
         ranked = []
         with closing(sqlite3.connect(self.path)) as db:
             # Keep a single read snapshot so the top results refer to the same images we scored.
             db.execute("BEGIN")
+            # Judge each score against this query's scores on recent frames from every
+            # camera, separately for whole frames and crops, which score higher on average.
+            whole, crops = [], []
+            for vector, layout in db.execute(
+                "SELECT vector, layout FROM frames WHERE at >= ? ORDER BY at DESC LIMIT ?",
+                (cutoff, _POPULATION),
+            ):
+                full, crop = scores(_vectors(vector, layout))
+                whole.append(full)
+                if crop is not None:
+                    crops.append(crop)
+            whole_scale, crop_scale = _Scale(whole), _Scale(crops)
+            judged = whole_scale.ready
             comparisons = 0
             for window in request.windows:
                 rows = db.execute(
-                    "SELECT at, vector FROM frames WHERE camera=? AND at BETWEEN ? AND ?",
+                    "SELECT at, vector, layout, kinds FROM frames "
+                    "WHERE camera=? AND at BETWEEN ? AND ?",
                     (window.camera, max(window.start, cutoff), window.end),
                 )
                 best = None
-                for at, vector in rows:
+                for at, vector, layout, stored in rows:
                     comparisons += 1
                     if comparisons > 100_000:
                         raise HTTPException(413, "Narrow the search range")
-                    score = float(query @ np.frombuffer(vector, dtype="<f4"))
-                    if best is None or score > best[0]:
-                        best = (score, at, window.id, window.camera)
+                    full, crop = scores(_vectors(vector, layout))
+                    z = whole_scale.z(full)
+                    if crop is not None and crop_scale.ready:
+                        z = max(z, crop_scale.z(crop))
+                    kinds = set(filter(None, stored.split(",")))
+                    kinds.update(k for first, last, k in window.detections if first <= at <= last)
+                    labelled = bool(wanted & kinds)
+                    candidate = (labelled, z, at, sorted(kinds))
+                    if best is None or candidate[:2] > best[:2]:
+                        best = candidate
                 if best:
-                    ranked.append(best)
-            top = sorted(ranked, reverse=True)[:12]
+                    ranked.append((*best, window))
+            ranked.sort(key=lambda item: item[:2], reverse=True)
+            matches = [
+                {
+                    "id": window.id,
+                    "at": at,
+                    "score": round(z, 3),
+                    "kinds": kinds,
+                    "label": labelled,
+                    "confident": labelled or not judged or z >= _MATCH_Z,
+                    "description": "",
+                    "provider": "clip",
+                    "_camera": window.camera,
+                }
+                for labelled, z, at, kinds, window in ranked
+            ]
             frames = []
             if request.verify:
                 frames = [
                     db.execute(
-                        "SELECT jpeg FROM frames WHERE camera=? AND at=?", (camera, at)
+                        "SELECT jpeg FROM frames WHERE camera=? AND at=?", (m["_camera"], m["at"])
                     ).fetchone()[0]
-                    for _, at, _, camera in top[:3]
+                    for m in matches[:_VERIFY]
                 ]
-        matches = [
-            {"id": key, "at": at, "score": score, "description": "", "provider": "clip"}
-            for score, at, key, _ in top
-        ]
+        for match in matches:
+            del match["_camera"]
         # A slow caption request must never hold a database transaction or block local search.
         if frames and self.verifying.acquire(blocking=False):
             try:
-                for match, jpeg in zip(matches[:3], frames, strict=True):
-                    try:
-                        description, provider = self.vision.describe(
-                            request.query, jpeg, request.allow_cloud
-                        )
-                    except Exception:
-                        continue
-                    match.update(description=description, provider=provider)
+                self._verify(request, matches[:_VERIFY], frames)
             finally:
                 self.verifying.release()
-        providers = {m["provider"] for m in matches[:3]}
-        provider = "mixed" if len(providers) > 1 else next(iter(providers), "clip")
-        # Stable sort keeps CLIP's order within each group, including unchecked frames.
-        matches.sort(key=_verdict, reverse=True)
-        return {"matches": matches, "indexed": len(ranked), "provider": provider}
+        checked = {m["provider"] for m in matches[:_VERIFY]}
+        provider = "mixed" if len(checked) > 1 else next(iter(checked), "clip")
+        for match in matches:
+            answer = _answer(match) if match["provider"] != "clip" else 0
+            if answer:
+                match["confident"] = answer > 0
+        # Stable sort keeps the label and CLIP order within each group.
+        matches.sort(
+            key=lambda m: (m["confident"], _answer(m) if m["provider"] != "clip" else 0),
+            reverse=True,
+        )
+        sure = [m for m in matches if m["confident"]]
+        unsure = [m for m in matches if not m["confident"]]
+        return {
+            "matches": sure[:20] + unsure[:5],
+            "indexed": len(ranked),
+            "provider": provider,
+            "judged": judged,
+            "confident": len(sure),
+        }
+
+    def _verify(self, request: _Search, matches: list[dict], frames: list[bytes]) -> None:
+        """Check a few frames at a time and keep whatever finishes before the deadline."""
+        pool = ThreadPoolExecutor(3)
+        jobs = {
+            pool.submit(self.vision.describe, request.query, jpeg, request.allow_cloud): match
+            for match, jpeg in zip(matches, frames, strict=True)
+        }
+        try:
+            for job in as_completed(jobs, timeout=_VERIFY_SECONDS):
+                try:
+                    description, provider = job.result()
+                except Exception:
+                    continue
+                jobs[job].update(description=description, provider=provider)
+        except TimeoutError:
+            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 async def _cleanup(index: _Index) -> None:
@@ -187,6 +330,16 @@ async def _cleanup(index: _Index) -> None:
             await asyncio.to_thread(index.expire)
         except sqlite3.Error:
             logging.getLogger(__name__).warning("Frame cleanup failed. Retrying in 15 minutes")
+
+
+async def _reembed(index: _Index) -> None:
+    try:
+        count = await asyncio.to_thread(index.reembed)
+    except (sqlite3.Error, OSError):
+        logging.getLogger(__name__).warning("Could not update older frames. Retrying on restart")
+        return
+    if count:
+        logging.getLogger(__name__).info("Updated %s older frames to the current layout", count)
 
 
 def create_app() -> Starlette:
@@ -203,13 +356,15 @@ def create_app() -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(_cleanup(index))
+        tasks = [asyncio.create_task(_cleanup(index)), asyncio.create_task(_reembed(index))]
         try:
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with suppress(asyncio.CancelledError):
+                    await task
 
     async def handle(request: Request):
         if not compare_digest(
@@ -236,7 +391,9 @@ def create_app() -> Starlette:
             raise HTTPException(400, "Invalid request") from error
         return JSONResponse(result)
 
-    return Starlette(
+    app = Starlette(
         routes=[Route(path, handle, methods=["POST"]) for path in ("/index", "/search", "/status")],
         lifespan=lifespan,
     )
+    app.state.index = index
+    return app

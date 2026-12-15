@@ -81,7 +81,7 @@ class TestVision(TestCase):
         self.assertFalse(kwargs["follow_redirects"])
         self.assertEqual(kwargs["json"]["images"], ["YWJj"])
         self.assertEqual(kwargs["json"]["model"], "moondream")
-        self.assertEqual(kwargs["json"]["prompt"], "Is there car in this image?")
+        self.assertEqual(kwargs["json"]["prompt"], "Does this image show car? Answer yes or no.")
         self.assertFalse(kwargs["json"]["stream"])
 
     def test_quota_persists(self):
