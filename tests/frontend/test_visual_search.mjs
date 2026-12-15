@@ -51,4 +51,24 @@ assert.equal(matchLabel({ label: true, kinds: ["vehicle", "motion"] }), "Vehicle
 assert.equal(matchLabel({ label: true, kinds: ["doorbell", "person"] }), "Visitor, Person");
 assert.equal(matchLabel({ label: false, kinds: ["vehicle"] }), "");
 assert.equal(matchLabel({}), "");
+
+// The standalone search panel needs explicit seeks even without the timeline.
+globalThis.Element = globalThis.HTMLElement = class {};
+globalThis.document = {};
+globalThis.customElements = { get: () => true };
+const { EventPlayer } = await import("../../custom_components/reolink_stamina/frontend/views/player.js");
+const seeks = [];
+let finishHistory;
+const history = new Promise((resolve) => { finishHistory = resolve; });
+const player = Object.assign(Object.create(EventPlayer.prototype), {
+  _built: true, _zoom: { reset() {} }, _scrub: { reset() {} },
+  _current: {}, _total: {}, _preferredStream: () => "sub", _renderChrome() {},
+  _api: { detections: () => history },
+  _source: { reset() {}, open: ({ seek }) => seeks.push(seek) },
+});
+player.setEvent(row("gate"), 72);
+player.setEvent(row("gate"), 0);
+finishHistory({ detections: [{ kind: "person", offset: 30 }] });
+await history;
+assert.deepEqual(seeks, [72, 0]);
 console.log("  ok visual search");
