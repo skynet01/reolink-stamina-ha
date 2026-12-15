@@ -24,6 +24,7 @@ import {
   savePlayerWidth,
   TIMELINE_WIDTH,
   TIMELINE_KEY,
+  TIMELINE_MAX,
   dockWidth,
   sharedWidth,
   splitFits,
@@ -610,19 +611,27 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._timeline.hidden = !placement;
     this._timelineGrip.hidden = placement !== "docked";
     if (placement === "docked") {
-      const width = dockWidth(this._timelineWidth, this._panelWidth);
+      const width = dockWidth(this._timelineDesired, this._panelWidth);
       this._split.style.setProperty("--rv-timeline-width", width + "px");
       this._timelineGrip.setAttribute("aria-valuenow", width);
       this._timelineGrip.setAttribute("aria-valuemin", TIMELINE_WIDTH);
-      this._timelineGrip.setAttribute("aria-valuemax", dockWidth(320, this._panelWidth));
+      this._timelineGrip.setAttribute("aria-valuemax", dockWidth(TIMELINE_MAX, this._panelWidth));
     }
     // The player's compact chrome is for when the sheet has taken half its screen.
     this._player.toggleAttribute("timeline", Boolean(placement) && !this._layoutSplit);
   }
 
+  /**
+   * The docked timeline's width before the panel's bounds: the one it was dragged to, or,
+   * until it has been, one wide enough for every selected camera's icons.
+   */
+  get _timelineDesired() {
+    return this._timelineWidth ?? this._timeline.fitWidth(this._store, this._hass?.locale);
+  }
+
   /** The space the list and player share. */
   get _sharedWidth() {
-    return sharedWidth(this._panelWidth, this._panelHeight, this._store?.timeline, this._timelineWidth);
+    return sharedWidth(this._panelWidth, this._panelHeight, this._store?.timeline, this._timelineDesired);
   }
 
   /**

@@ -23,6 +23,7 @@ import {
   sharedWidth,
   timelinePlacement,
   TIMELINE_WIDTH,
+  TIMELINE_MAX,
 } from "../../custom_components/reolink_stamina/frontend/split.js";
 
 let failures = 0;
@@ -61,7 +62,8 @@ test("it floats on a phone and on a portrait window, and is nowhere when closed"
 test("the docked timeline stays a narrow column", () => {
   assert.equal(TIMELINE_WIDTH, 160);
   assert.equal(dockWidth(null, 1400), 160);
-  assert.equal(dockWidth(500, 1400), 320);
+  assert.equal(dockWidth(500, 1400), TIMELINE_MAX);
+  assert.equal(dockWidth(302, 1400), 302);
   assert.equal(dockWidth(320, 940), 940 - GUTTER - LIST_MIN - PLAYER_MIN);
   assert.equal(sharedWidth(1400, 800, true, 272), 1400 - GUTTER - 272);
   assert.equal(sharedWidth(1400, 800, false, 272), 1400 - GUTTER);

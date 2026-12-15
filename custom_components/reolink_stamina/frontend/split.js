@@ -35,12 +35,19 @@ export const PLAYER_MIN = 360;
 export const SPLIT_MIN_WIDTH = 900;
 /** The divider's hit area. Exported so the panel's CSS and its arithmetic cannot disagree. */
 export const GUTTER = 9;
-/** The camera timeline's column when it is docked beside the list. */
+/** The camera timeline's narrowest docked column, and its width for a single camera. */
 export const TIMELINE_WIDTH = 160;
+/** The widest the docked column may be dragged or grow to fit the selected cameras. */
+export const TIMELINE_MAX = 420;
 export const TIMELINE_KEY = "reolink_stamina.timeline_width";
 
+/**
+ * The docked column's width: `desired` held between the floor and what the panel can spare
+ * after the list and the player have their minimums. `desired` is a width the user dragged
+ * to, or, before they have, the one that fits every selected camera's icons.
+ */
 export function dockWidth(desired, width) {
-  const limit = Math.min(320, Math.floor(width - LIST_MIN - PLAYER_MIN - GUTTER));
+  const limit = Math.min(TIMELINE_MAX, Math.floor(width - LIST_MIN - PLAYER_MIN - GUTTER));
   return Math.max(TIMELINE_WIDTH, Math.min(Math.round(desired || TIMELINE_WIDTH), limit));
 }
 

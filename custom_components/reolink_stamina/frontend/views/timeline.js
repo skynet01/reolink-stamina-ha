@@ -1,14 +1,19 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { SHARED } from "../theme.js";
 import { triggerMeta } from "../format.js";
+import { TIMELINE_WIDTH } from "../split.js";
 import {
+  LANE_DOT,
   ZOOM_MINUTES,
   cameraLanes,
   hitSeek,
+  laneLayout,
+  lanesWidth,
   layoutTags,
   readZoom,
   recordingAt,
   saveZoom,
+  selectedCameraCount,
   timeAt,
   timelineClocks,
 } from "../timeline.js";
@@ -24,11 +29,56 @@ const CHIP = 22;
 const CHIP_STEP = CHIP + 2;
 /** One character of the 11px monospace the times are set in, rounded up. */
 const CH = 6.6;
+/** The 10px monospace of the clock labels and the needle beside the lanes. */
+const LABEL_FONT = "10px ui-monospace,monospace";
+
+/** The camera names stood on end above the lanes. */
+const NAME_FONT = "600 11px system-ui,sans-serif";
+/** The tallest the band of names gets; longer names end in an ellipsis. */
+const NAMES_MAX = 84;
+
+let measure;
+/** How wide `text` is set in `font`, in pixels. */
+function textWidth(text, font = LABEL_FONT) {
+  measure ??= document.createElement("canvas").getContext?.("2d") || false;
+  if (!measure) return text.length * (font === LABEL_FONT ? 6.2 : 6.4);
+  measure.font = font;
+  return measure.measureText(text).width;
+}
+
+/**
+ * The strips the lanes keep clear on the left: the widest clock label, and that or the
+ * needle's stamp with its seconds, whichever is wider. Measured from the locale's own
+ * strings, since a 12-hour clock with seconds is twice the width of a 24-hour one.
+ */
+function labelStrips(clocks) {
+  const widest = (format) => Math.max(...[0, 10, 12, 22].map((hour) =>
+    textWidth(format.format(new Date(2026, 0, 28, hour, 58, 58)))));
+  const clock = GUTTER + widest(clocks.clock) + 8 + 4;
+  const needle = widest(clocks.seconds) + 6 + 4;
+  return { clock: Math.ceil(clock), full: Math.ceil(Math.max(clock, needle)) };
+}
 
 const styles = `
 :host { display:flex; flex-direction:column; min-height:0; min-width:0;
   background:var(--rv-surface); container-type:inline-size; }
 :host([hidden]) { display:none; }
+:host { --selection:color-mix(in srgb,#9561ff 74%,var(--rv-text)); }
+/* Which lane is which: each camera's name on end above its lane, outside the moving ruler. */
+.names { position:relative; flex:none; overflow:hidden; border-bottom:1px solid var(--rv-line); }
+.names[hidden] { display:none; }
+.name { position:absolute; top:0; bottom:0; box-sizing:border-box; display:flex; flex-direction:column;
+  align-items:center; justify-content:flex-end; gap:3px; padding:4px 0 3px;
+  color:var(--rv-text-dim); font:${NAME_FONT}; cursor:default; }
+.name span { writing-mode:vertical-rl; transform:rotate(180deg); white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; max-height:100%; min-height:0; line-height:1; }
+.name::after { content:""; flex:none; width:var(--thickness); height:4px; border-radius:2px;
+  background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
+.name.hovered { color:var(--rv-text); background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
+.name.hovered::after { background:var(--rv-accent); }
+.name.selected { color:var(--selection); background:color-mix(in srgb,var(--selection) 16%,transparent); }
+.name.selected::after { background:var(--selection); }
+.names.has-hover .name:not(.hovered,.selected) { opacity:.45; }
 header { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
   padding:2px 2px 0 ${GUTTER}px; border-bottom:1px solid var(--rv-line); }
 .cameras { min-width:0; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -39,8 +89,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .scale { font:11px ui-monospace,monospace; color:var(--rv-text-dim); min-width:4ch; text-align:center; }
 .track { flex:1; min-height:0; position:relative; overflow:clip; touch-action:none;
   cursor:grab; user-select:none; font:11px ui-monospace,monospace; }
-.ruler { position:absolute; inset:0; z-index:1;
-  --selection:color-mix(in srgb,#9561ff 74%,var(--rv-text)); }
+.ruler { position:absolute; inset:0; z-index:1; }
 .track:active { cursor:grabbing; }
 .tick,.segment,.needle,.tag,.pop,.leaders { position:absolute; }
 .tick { left:0; right:0; border-top:1px solid var(--rv-line); }
@@ -150,6 +199,16 @@ class RecordingTimeline extends HTMLElement {
     this._in = zoom(-1, "Zoom in", "mdi:magnify-plus-outline");
     this._out = zoom(1, "Zoom out", "mdi:magnify-minus-outline");
     this._layer = el("div", { class: "ruler" });
+    this._names = el("div", {
+      class: "names", hidden: true, "aria-hidden": "true",
+      onpointerover: (e) => {
+        const key = e.target.closest?.(".name")?.dataset.key;
+        this._highlight(this._lanes.find((lane) => lane.key === key)?.rail || null);
+      },
+      onpointerleave: () => this._highlight(null),
+    });
+    this._nameKey = "";
+    this._nameNodes = new Map();
     this._stamp = el("span");
     this._tipName = el("div");
     this._tipTime = el("time");
@@ -191,6 +250,7 @@ class RecordingTimeline extends HTMLElement {
     this.shadowRoot.append(
       el("header", {}, this._camera, close,
         el("div", { class: "tools" }, this._day, this._out, this._scaleLabel, this._in)),
+      this._names,
       this._track,
       el("footer", {}, this._now, this._latest),
     );
@@ -219,6 +279,30 @@ class RecordingTimeline extends HTMLElement {
     this._closePop();
   }
 
+  _useLocale(locale) {
+    if (this._clocks && this._locale === locale) return;
+    this._locale = locale;
+    this._clocks = timelineClocks(locale);
+    this._strips = null;
+    this._closePop();
+  }
+
+  get _labelStrips() {
+    return (this._strips ??= labelStrips(this._clocks));
+  }
+
+  /**
+   * The docked width that fits every selected camera with its full icon and leaves the clock
+   * labels clear, for before the user has dragged the column to a width of their own.
+   */
+  fitWidth(store, locale) {
+    const count = store ? selectedCameraCount(store) : 0;
+    if (count < 2) return TIMELINE_WIDTH;
+    this._useLocale(locale);
+    // The docked column draws a 1px border beside its track.
+    return lanesWidth(count, this._labelStrips.full) + 1;
+  }
+
   /** The recording the ruler is drawn around, whether or not it is playing. */
   get row() {
     return this._selected;
@@ -226,11 +310,7 @@ class RecordingTimeline extends HTMLElement {
 
   /** `row` places the ruler; `playingId` is the selection, which may be nothing at all. */
   update(store, row, playingId, locale, pending) {
-    if (!this._clocks || this._locale !== locale) {
-      this._locale = locale;
-      this._clocks = timelineClocks(locale);
-      this._closePop();
-    }
+    this._useLocale(locale);
     if (!row) {
       this._tip.hidden = true;
       this._cancel();
@@ -245,6 +325,7 @@ class RecordingTimeline extends HTMLElement {
       this._camera.title = "";
       this._stamp.removeAttribute("data-gap");
       this._layer.replaceChildren();
+      this._placeNames(null);
       this._stamp.textContent = this._day.textContent = "";
       this._track.inert = true;
       this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
@@ -438,7 +519,7 @@ class RecordingTimeline extends HTMLElement {
   /** One tag: its icons, how many instants it holds, and as much of its time as fits. */
   _tag(tag, key, width) {
     const { kinds, hits, hit: lead } = tag;
-    const dot = this._lanes.length > 1 && this._pitch < 18;
+    const dot = this._lanes.length > 1 && this._pitch < LANE_DOT;
     const multi = this._lanes.length > 1;
     const icons = multi ? kinds.slice(0, 1) : kinds.length > 3 ? kinds.slice(0, 2) : kinds;
     const extra = multi ? 0 : kinds.length - icons.length;
@@ -497,6 +578,13 @@ class RecordingTimeline extends HTMLElement {
       this._hoverRail = rail;
       rail?.classList.add("hovered");
       this._layer.classList.toggle("has-hover", Boolean(rail));
+      const name = rail ? this._nameNodes.get(rail.dataset.key) : null;
+      if (this._hoverName !== name) {
+        this._hoverName?.classList.remove("hovered");
+        this._hoverName = name;
+        name?.classList.add("hovered");
+      }
+      this._names.classList.toggle("has-hover", Boolean(name));
     }
     if (!rail) this._tip.hidden = true;
   }
@@ -713,11 +801,13 @@ class RecordingTimeline extends HTMLElement {
     const count = this._lanes.length;
     const multi = count > 1;
     this._layer.classList.toggle("multi", multi);
-    const left = multi ? 8 : BAR;
-    this._pitch = multi ? Math.min(CHIP, (width - 16) / count) : BAR_WIDTH;
-    const thickness = multi ? Math.min(4, this._pitch * 0.65) : BAR_WIDTH;
+    const strips = this._labelStrips;
+    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock]) : null;
+    const left = multi ? lanes.start : BAR;
+    this._pitch = multi ? lanes.pitch : BAR_WIDTH;
+    const thickness = multi ? lanes.thickness : BAR_WIDTH;
     this._layer.style.setProperty("--thickness", thickness + "px");
-    this._layer.style.setProperty("--fit", this._pitch / (CHIP + 2));
+    this._layer.style.setProperty("--fit", Math.min(1, this._pitch / (CHIP + 2)));
     const bar = (lane, start, end, name) => {
       if (end < bottom || start > top) return;
       const size = (end - start) / this._scale;
@@ -728,7 +818,7 @@ class RecordingTimeline extends HTMLElement {
     };
     const tags = [];
     for (const [i, lane] of this._lanes.entries()) {
-      lane.rail = el("div", { class: "rail", dataset: { name: lane.name },
+      lane.rail = el("div", { class: "rail", dataset: { name: lane.name, key: lane.key },
         style: { top: -this._buffer + "px", left: left + i * this._pitch + "px", width: this._pitch + "px" } });
       nodes.push(lane.rail);
       lane.x = left + (i + 0.5) * this._pitch;
@@ -750,14 +840,15 @@ class RecordingTimeline extends HTMLElement {
         tags.push(tag);
       }
     }
-    // Keep the opaque clock clear of markers on the leftmost lanes.
+    this._placeNames(multi ? lanes : null);
+    // Lanes squeezed under the labels: keep the opaque clock clear of their markers.
     if (multi) {
-      const markers = tags.filter((tag) => tag.x < 80).map((tag) => tag.top + CHIP / 2);
+      const markers = tags.filter((tag) => tag.x - CHIP / 2 < strips.clock).map((tag) => tag.top + CHIP / 2);
       for (const tick of nodes) {
         if (!tick.classList.contains("tick")) break;
         const at = parseFloat(tick.style.top);
         const shift = [0, -17, 17, -34, 34].find((dy) =>
-          markers.every((pos) => Math.abs(at + dy - pos) >= (this._pitch < 18 ? 14 : 20)));
+          markers.every((pos) => Math.abs(at + dy - pos) >= (this._pitch < LANE_DOT ? 14 : 20)));
         if (shift) tick.firstChild.style.transform = `translateY(${shift}px)`;
       }
     } else nodes.push(this._leaders(tags, y));
@@ -780,6 +871,54 @@ class RecordingTimeline extends HTMLElement {
     if (this._popKey && !shown.has(this._popKey)) this._closePop();
     else if (this._popKey) this._showPop(this._popKey, this._pinned);
     this._paint(nodes, shown);
+  }
+
+  /**
+   * The band of names above the lanes. Rebuilt only when the lanes themselves change (which
+   * cameras, their order, their pitch), never for a redraw of the ruler, so scrolling and
+   * playback leave it alone; only the selected lane is restated.
+   */
+  _placeNames(layout) {
+    const key = layout ? `${layout.start}|${layout.pitch}|` + this._lanes.map((lane) => lane.key + "=" + lane.name).join("|") : "";
+    if (key !== this._nameKey) {
+      this._nameKey = key;
+      this._buildNames(layout);
+    }
+    if (layout) this._sizeNames();
+    const selected = this._playingId === this._selected?.id ? this._current?.key : null;
+    for (const [lane, node] of this._nameNodes) node.classList.toggle("selected", lane === selected);
+  }
+
+  /**
+   * Give the names at most a third of the column's height, and none when that is too short to
+   * read: a phone held sideways has little enough ruler as it is. Judged on the band and the
+   * track together, which showing or hiding the band does not change, so it settles at once.
+   */
+  _sizeNames() {
+    const band = this._names;
+    const total = this._track.clientHeight + (band.hidden ? 0 : band.offsetHeight);
+    const fit = Math.min(this._namesWant, Math.floor(total / 3));
+    const hide = fit < 32;
+    if (band.hidden !== hide) band.hidden = hide;
+    if (!hide && band.style.height !== fit + "px") band.style.height = fit + "px";
+  }
+
+  _buildNames(layout) {
+    this._hoverName = null;
+    this._nameNodes = new Map();
+    this._names.hidden = !layout;
+    if (!layout) return this._names.replaceChildren();
+    this._names.style.setProperty("--thickness", layout.thickness + "px");
+    const longest = Math.max(...this._lanes.map((lane) => textWidth(lane.name, NAME_FONT)));
+    this._namesWant = Math.round(Math.max(36, Math.min(NAMES_MAX, longest + 18)));
+    this._names.replaceChildren(...this._lanes.map((lane, i) => {
+      const node = el("div", {
+        class: "name", title: lane.name, dataset: { key: lane.key },
+        style: { left: layout.start + i * layout.pitch + "px", width: layout.pitch + "px" },
+      }, el("span", { text: lane.name }));
+      this._nameNodes.set(lane.key, node);
+      return node;
+    }));
   }
 
   _leaders(tags, y) {

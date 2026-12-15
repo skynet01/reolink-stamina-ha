@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, placeTags, readZoom,
   cameraLanes, recordingAt, rulerRow, saveZoom, timeAt, timelineClocks,
+  LANE_DOT, LANE_FIT, laneLayout, lanesWidth, selectedCameraCount,
 } from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
 import { PlaybackSource } from "../../custom_components/reolink_stamina/frontend/playback/source.js";
@@ -15,7 +16,7 @@ const next = {
 };
 const other = { ...row, channel: 1, id: "other", triggers: ["timer"] };
 const events = [row, other, next, { ...row, entry_id: "other", id: "another" }];
-const lanes = cameraLanes({
+const picker = {
   events, allRecordings: true,
   usableDevices: [
     { entry_id: "nvr", cameras: [1, 2, 0, 3].map((channel) => ({ channel })) },
@@ -23,7 +24,32 @@ const lanes = cameraLanes({
   ],
   cameraKey: (entry, channel) => entry + "|" + channel,
   isCameraSelected: (_, channel) => channel !== 2,
-});
+};
+const lanes = cameraLanes(picker);
+assert.equal(selectedCameraCount(picker), lanes.length);
+
+// Ten lanes sized to fit sit right of the label strip, each wide enough for a full icon.
+const strip = 78;
+const fitted = lanesWidth(10, strip);
+assert.equal(fitted, strip + 10 * LANE_FIT + 4);
+const ten = laneLayout(fitted, 10, [strip, 60]);
+assert.equal(ten.pitch, LANE_FIT);
+assert.equal(ten.start, strip);
+assert.ok(ten.thickness > 4);
+// Spare room makes lanes fatter up to a cap, still anchored to the right edge.
+const wide = laneLayout(400, 3, [strip]);
+assert.equal(wide.pitch, 32);
+assert.equal(wide.start + 3 * wide.pitch, 396);
+assert.ok(wide.thickness >= 9 && wide.thickness <= 10);
+// Not enough for the full strip: the narrower clock-only strip is kept clear instead.
+const clockOnly = laneLayout(260, 10, [strip, 60]);
+assert.equal(clockOnly.start, 60);
+assert.ok(clockOnly.pitch >= LANE_DOT);
+// Neither fits: lanes take the column again as thin dot lanes with thin rails.
+const narrow = laneLayout(160, 10, [strip, 60]);
+assert.ok(narrow.pitch < LANE_DOT && narrow.start >= 8 && narrow.thickness <= 4);
+const one = laneLayout(160, 1, [strip]);
+assert.ok(one.start >= strip && one.pitch <= 32);
 assert.deepEqual(lanes.map((lane) => lane.key), ["nvr|1", "nvr|0", "nvr|3", "other|0"]);
 assert.deepEqual(lanes.map((lane) => lane.rows.length), [1, 2, 0, 1]);
 assert.deepEqual(lanes.map((lane) => lane.blocks.length), [1, 1, 0, 1]);

@@ -41,6 +41,52 @@ export function cameraLanes(store) {
   return lanes;
 }
 
+/** How many lanes the timeline draws: every selected camera, with footage or without. */
+export function selectedCameraCount(store) {
+  let count = 0;
+  for (const device of store.usableDevices) {
+    for (const camera of device.cameras) if (store.isCameraSelected(device.entry_id, camera.channel)) count++;
+  }
+  return count;
+}
+
+/** A lane this wide or wider shows each event's icon; a narrower one shows dots. */
+export const LANE_DOT = 18;
+/** The pitch a lane is given when the column is sized to fit the cameras. */
+export const LANE_FIT = 22;
+/** Wider than this and a lane only adds empty space. */
+export const LANE_MAX = 32;
+const LANE_RIGHT = 4;
+const LANE_LEFT = 8;
+
+/**
+ * Where `count` side-by-side lanes go in a column `width` wide: `{start, pitch, thickness}`.
+ *
+ * Anchored to the right edge so the clock labels on the left keep a clear strip. `clear`
+ * lists the strips to try keeping, widest first; the first that still leaves every lane wide
+ * enough for its icon wins. When none does, the lanes take the whole column again and run
+ * under the labels. Recording bars thicken with the room each lane has, and stay thin while
+ * the markers are dots.
+ */
+export function laneLayout(width, count, clear = []) {
+  let pitch = null;
+  for (const reserve of clear) {
+    const fits = (width - reserve - LANE_RIGHT) / count;
+    if (fits >= LANE_DOT) {
+      pitch = Math.min(LANE_MAX, fits);
+      break;
+    }
+  }
+  pitch ??= Math.max(1, Math.min(LANE_FIT, (width - LANE_LEFT - LANE_RIGHT) / count));
+  const thickness = pitch < LANE_DOT ? Math.min(4, pitch * 0.65) : Math.min(10, Math.max(4, Math.round(pitch * 0.3)));
+  return { start: width - LANE_RIGHT - count * pitch, pitch, thickness };
+}
+
+/** The column width that fits `count` lanes at full icon size beside a `reserve` label strip. */
+export function lanesWidth(count, reserve) {
+  return Math.ceil(reserve + count * LANE_FIT + LANE_RIGHT);
+}
+
 export function recordingAt(track, time) {
   // At a shared boundary the new segment owns the first frame.
   return track.find(({ start, end }) => start <= time && time < end);
