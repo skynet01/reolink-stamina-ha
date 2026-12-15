@@ -73,7 +73,13 @@ from .const import (
     SYNC_KIND_CHOICES,
 )
 from .reolink_registry import async_discover_devices, async_has_configured_nvr
-from .search_settings import CONF_CLOUD, CONF_EXTERNAL, search_defaults, search_options
+from .search_settings import (
+    CONF_CLOUD,
+    CONF_EXTERNAL,
+    CONF_NOVELTY,
+    search_defaults,
+    search_options,
+)
 from .signal_picker import async_unhelpful_signals
 from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, LOCAL_URL
 
@@ -200,6 +206,9 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
                     ): selector.BooleanSelector(),
                     vol.Optional(
                         CONF_CLOUD, default=defaults[CONF_CLOUD]
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_NOVELTY, default=defaults[CONF_NOVELTY]
                     ): selector.BooleanSelector(),
                 }
             ),

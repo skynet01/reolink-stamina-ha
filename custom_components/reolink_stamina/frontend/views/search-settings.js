@@ -20,6 +20,12 @@ const guides = {
     "Enter the service address and the same token here. Use HTTPS or a trusted private LAN.",
     "This service receives detection snapshots. An Ollama or OpenAI address alone cannot index recordings.",
   ],
+  search_novelty: [
+    "Learning what is normal counts detections: what kind, what hour, what day, how long. It does not look at pictures.",
+    "This adds one signal that does. The search service compares each detection's snapshot with what that camera usually sees, and a snapshot unlike any recent one counts toward Unusual.",
+    "The comparison uses the AI search index on your network. Nothing new is sent anywhere, and it does not identify anyone.",
+    "The breakdown on a row shows it as Looks (AI search). If the search host is down, scoring carries on without it.",
+  ],
 };
 
 const cloudLink = (text, href) => el("a", { text, href, target:"_blank", rel:"noopener noreferrer" });
@@ -126,7 +132,9 @@ class SearchSettings extends HTMLElement {
         cloudLink("Setup guide", SEARCH_SETUP_URL)),
       this._fields,
       option("search_cloudflare", "Optional: double-check results with Cloudflare AI"),
-      this._cloudHints);
+      this._cloudHints,
+      option("search_novelty", "Optional: let learning notice unusual-looking snapshots"),
+      el("p", {class:"hint small dim", text:"Adds one signal to Learning what is normal: how unlike a camera's usual view a detection's snapshot looks. It uses this AI search index. Everything else stays counting."}));
     this._error = el("div", {role:"alert"});
     this._save = el("button", {type:"submit", class:"btn btn--primary", text:"Save"});
     this._dialog = el("dialog", {"aria-labelledby":"settings-title",

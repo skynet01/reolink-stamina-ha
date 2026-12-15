@@ -16,7 +16,13 @@ import voluptuous as vol
 from ..const import DOMAIN
 from ..relevance.journal import camera_key
 from ..reolink_registry import async_discover_devices
-from ..search_settings import CONF_CLOUD, CONF_EXTERNAL, search_defaults, search_options
+from ..search_settings import (
+    CONF_CLOUD,
+    CONF_EXTERNAL,
+    CONF_NOVELTY,
+    search_defaults,
+    search_options,
+)
 from ..time_of_day import filter_windows, parse_time_of_day
 from ..visual_search import (
     CONF_SEARCH,
@@ -91,6 +97,7 @@ async def ws_visual_search(
             vol.Required(CONF_SEARCH): bool,
             vol.Required(CONF_EXTERNAL): bool,
             vol.Required(CONF_CLOUD): bool,
+            vol.Optional(CONF_NOVELTY): bool,
             vol.Optional(CONF_URL): vol.All(str, vol.Length(max=1024)),
             vol.Optional(CONF_TOKEN): vol.All(str, vol.Length(max=256)),
         },

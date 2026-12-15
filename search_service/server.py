@@ -86,6 +86,62 @@ class _Examples(_Payload):
 _EXAMPLE_GAP = 600
 
 
+class _Novelty(_Payload):
+    # Detection spans: [camera, first second, last second]. One answer per span.
+    spans: list[tuple[Camera, Timestamp, Timestamp]] = Field(max_length=2000)
+
+
+# How unlike a camera's usual view one snapshot is. Each camera's recent whole-frame vectors
+# are grouped into a few centroids (day, night, a parked car), and a frame's distance is how
+# far it sits from the nearest one. The answer is a rank, not a distance: the share of that
+# camera's own recent frames at least as far out, so it means the same on every camera.
+_NOVELTY_MIN = 50
+_NOVELTY_FRAMES = 2000
+_NOVELTY_CENTROIDS = 4
+_NOVELTY_TTL = 900
+
+
+def _unit(vectors: np.ndarray) -> np.ndarray:
+    return vectors / np.maximum(np.linalg.norm(vectors, axis=-1, keepdims=True), 1e-9)
+
+
+def _centroids(vectors: np.ndarray, count: int, rounds: int = 8) -> np.ndarray:
+    """Spherical k-means with a deterministic start: the most typical frame, then outliers."""
+    centre = _unit(vectors.mean(axis=0))
+    chosen = [vectors[int(np.argmax(vectors @ centre))]]
+    while len(chosen) < count:
+        nearest = (vectors @ np.stack(chosen).T).max(axis=1)
+        chosen.append(vectors[int(np.argmin(nearest))])
+    centroids = np.stack(chosen)
+    for _ in range(rounds):
+        nearest = np.argmax(vectors @ centroids.T, axis=1)
+        for index in range(count):
+            members = vectors[nearest == index]
+            if len(members):
+                centroids[index] = _unit(members.mean(axis=0))
+    return centroids
+
+
+class _Usual:
+    """What one camera usually looks like, and how far its own frames stray from it."""
+
+    def __init__(self, vectors: np.ndarray):
+        vectors = _unit(vectors)
+        count = max(1, min(_NOVELTY_CENTROIDS, len(vectors) // _NOVELTY_MIN))
+        self.centroids = _centroids(vectors, count)
+        self.reference = np.sort(self.distance(vectors))
+        self.built = time()
+
+    def distance(self, vectors: np.ndarray) -> np.ndarray:
+        return 1.0 - (_unit(vectors) @ self.centroids.T).max(axis=-1)
+
+    def tail(self, vector: np.ndarray) -> float:
+        """Share of this camera's recent frames at least this far from usual, smoothed."""
+        distance = float(self.distance(vector[None, :])[0])
+        further = len(self.reference) - int(np.searchsorted(self.reference, distance, "left"))
+        return (further + 1) / (len(self.reference) + 1)
+
+
 def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
     """Return the frame for CLIP and a smaller JPEG to keep."""
     try:
@@ -144,6 +200,7 @@ class _Index:
         self.vision = vision
         self.encoding = Lock()
         self.verifying = Lock()
+        self.usual: dict[str, _Usual] = {}
         path.touch(mode=0o600, exist_ok=True)
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
@@ -364,6 +421,47 @@ class _Index:
                 )
         return {"groups": groups}
 
+    def _usual(self, db: sqlite3.Connection, camera: str, cutoff: int) -> _Usual | None:
+        """Return the camera's usual view, rebuilt at most every _NOVELTY_TTL seconds."""
+        known = self.usual.get(camera)
+        if known is not None and time() - known.built < _NOVELTY_TTL:
+            return known
+        rows = db.execute(
+            "SELECT vector, layout FROM frames WHERE camera=? AND at >= ? ORDER BY at DESC LIMIT ?",
+            (camera, cutoff, _NOVELTY_FRAMES),
+        ).fetchall()
+        if len(rows) < _NOVELTY_MIN:
+            self.usual.pop(camera, None)
+            return None
+        usual = _Usual(np.stack([_vectors(vector, layout)[0] for vector, layout in rows]))
+        self.usual[camera] = usual
+        return usual
+
+    def novelty(self, request: _Novelty) -> dict:
+        """Return, per span, how unusual its first saved frame looks for its camera.
+
+        None where the span has no frame or the camera has fewer than _NOVELTY_MIN recent
+        frames to compare with. A tail of 0.5 is an ordinary frame for that camera; 0.01
+        means only one recent frame in a hundred strayed as far.
+        """
+        cutoff = int(time()) - self.retention
+        answers: list[float | None] = []
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN")
+            for camera, first, last in request.spans:
+                usual = self._usual(db, camera, cutoff)
+                row = (
+                    db.execute(
+                        "SELECT vector, layout FROM frames WHERE camera=? AND at BETWEEN ? AND ? "
+                        "ORDER BY at LIMIT 1",
+                        (camera, max(first, cutoff), last),
+                    ).fetchone()
+                    if usual is not None
+                    else None
+                )
+                answers.append(None if row is None else round(usual.tail(_vectors(*row)[0]), 4))
+        return {"tails": answers}
+
     def _verify(self, request: _Search, matches: list[dict], frames: list[bytes]) -> None:
         """Check a few frames at a time and keep whatever finishes before the deadline."""
         pool = ThreadPoolExecutor(3)
@@ -451,6 +549,8 @@ def create_app() -> Starlette:
         try:
             if request.url.path == "/index":
                 result = await asyncio.to_thread(index.add, _Frame.model_validate_json(body))
+            elif request.url.path == "/novelty":
+                result = await asyncio.to_thread(index.novelty, _Novelty.model_validate_json(body))
             elif request.url.path == "/examples":
                 result = await asyncio.to_thread(
                     index.examples, _Examples.model_validate_json(body)
@@ -464,7 +564,7 @@ def create_app() -> Starlette:
     app = Starlette(
         routes=[
             Route(path, handle, methods=["POST"])
-            for path in ("/index", "/search", "/examples", "/status")
+            for path in ("/index", "/search", "/examples", "/novelty", "/status")
         ],
         lifespan=lifespan,
     )

@@ -12,6 +12,8 @@ from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, LOCAL_URL, valid_e
 
 CONF_EXTERNAL = "search_external"
 CONF_CLOUD = "search_cloudflare"
+# Optional learning signal: how unlike a camera's usual view a snapshot looks, from the index.
+CONF_NOVELTY = "search_novelty"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -22,6 +24,7 @@ def search_defaults(options):
         CONF_SEARCH: bool(options.get(CONF_SEARCH)),
         CONF_EXTERNAL: options.get(CONF_EXTERNAL, bool(url and url != LOCAL_URL)),
         CONF_CLOUD: options.get(CONF_CLOUD, False),
+        CONF_NOVELTY: options.get(CONF_NOVELTY, False),
     }
 
 
@@ -54,7 +57,7 @@ async def search_options(hass: HomeAssistant, options, fields) -> dict[str, Any]
     values = search_defaults(options)
     values.update({key: fields[key] for key in values if key in fields})
     if not values[CONF_SEARCH]:
-        return {CONF_SEARCH: False, CONF_EXTERNAL: False, CONF_CLOUD: False}
+        return {CONF_SEARCH: False, CONF_EXTERNAL: False, CONF_CLOUD: False, CONF_NOVELTY: False}
     if values[CONF_EXTERNAL]:
         url = fields.get(CONF_URL, "").strip().rstrip("/")
         token = fields.get(CONF_TOKEN, "").strip()

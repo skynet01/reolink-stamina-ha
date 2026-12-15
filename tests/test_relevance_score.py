@@ -40,6 +40,7 @@ from custom_components.reolink_stamina.relevance.score import (
     Score,
     Term,
     calibrate,
+    novelty_term,
     ready,
     routine,
     score,
@@ -994,3 +995,48 @@ def test_routine_agrees_with_the_breakdown():
         result = score(_event(_NOW, minute, kind), model, previous=None)
         summed = sum(t.contribution for t in result.terms if t.name in ("kind", "clock"))
         assert routine(model, _CAMERA, kind, minute) is (summed <= 0.0)
+
+
+# ------------------------------------------------- the optional visual term
+
+
+def test_novelty_averages_zero_over_a_cameras_own_snapshots():
+    """Uniform tails average out, so the nightly thresholds still mean what they meant."""
+    steps = 10_000
+    mean = sum(novelty_term((index + 0.5) / steps).contribution for index in range(steps)) / steps
+    assert abs(mean) < 0.01
+    assert novelty_term(1.0).contribution == pytest.approx(-1.0)
+    assert novelty_term(0.01).contribution == pytest.approx(math.log(100) - 1)
+
+
+def test_novelty_is_absent_unless_given():
+    """Off, or the search host down: the score is exactly what it was without the feature."""
+    model, _ = _model()
+    event = _event(_NOW, 18 * 60, "person")
+
+    plain = score(event, model, previous=None)
+    assert "novelty" not in [term.name for term in plain.terms]
+    usual = score(event, model, previous=None, novelty=0.6)
+    odd = score(event, model, previous=None, novelty=0.002)
+
+    assert usual.total < plain.total < odd.total
+    assert odd.total - plain.total == pytest.approx(-math.log(0.002) - 1)
+
+
+def test_novelty_says_why_in_a_sentence():
+    """A mark from the picture names the picture, and says the rank rather than a count."""
+    model, _ = _model()
+    result = score(
+        _event(_NOW, 18 * 60, "person"),
+        model,
+        previous=None,
+        novelty=0.002,
+        names={_CAMERA: "Drive"},
+    )
+    term = next(term for term in result.terms if term.name == "novelty")
+
+    assert term.subject == "Looks (AI search)"
+    assert term.label == "stranger than 99% of recent snapshots"
+    assert result.reason.startswith(
+        "Person on Drive looks unlike what this camera usually sees, stranger than 99%"
+    )

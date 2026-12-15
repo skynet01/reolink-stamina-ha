@@ -191,6 +191,11 @@ async def async_detection_spans(journal: Journal, windows: list[dict[str, Any]])
                 window["detections"] = found[:SPANS_PER_WINDOW]
 
 
+# The optional visual novelty signal: how long scoring waits for it, and how many events
+# one request may cover (a busy camera's day is a few hundred).
+NOVELTY_TIMEOUT = 2.0
+NOVELTY_EVENTS = 2000
+
 # How far back the learned sheet looks for example stills. The service keeps seven days by
 # default; anything older than its retention simply has no frame.
 EXAMPLE_DAYS = 8
@@ -359,6 +364,38 @@ class VisualSearch:
             self._active.discard(camera)
             self._full.discard(camera)
             self._kinds.pop(camera, None)
+
+    async def novelty(self, events: list[Any]) -> dict[tuple[str, float], float]:
+        """Return how unlike its camera's usual view each event's first snapshot looks.
+
+        Keyed by (camera, started_at), with the share of that camera's recent snapshots at
+        least as unusual (see the search service's /novelty). Never raises: a host that is
+        down, slow or too old to know the route answers {} and the relevance score simply
+        goes without the visual term. Two seconds at most, because the relevance sheet and
+        the Unusual marks wait on it.
+        """
+        events = events[:NOVELTY_EVENTS]
+        if not events:
+            return {}
+        spans = []
+        for event in events:
+            off = event.ended_at if event.ended_at is not None else event.started_at + SPAN_LIMIT
+            first, last, _ = _span(event.started_at, off, event.kind)
+            spans.append([event.camera, first, last])
+        try:
+            async with asyncio.timeout(NOVELTY_TIMEOUT):
+                result = await self._post("novelty", {"spans": spans})
+            tails = result["tails"]
+        except Exception:  # a learning signal must never break scoring
+            _LOGGER.debug("Visual novelty unavailable, scoring without it", exc_info=True)
+            return {}
+        if not isinstance(tails, list) or len(tails) != len(events):
+            return {}
+        return {
+            (event.camera, event.started_at): float(tail)
+            for event, tail in zip(events, tails, strict=True)
+            if isinstance(tail, int | float) and not isinstance(tail, bool) and 0 < tail <= 1
+        }
 
     async def post(
         self, route: str, payload: dict[str, Any], legacy: tuple[str, ...] = ()

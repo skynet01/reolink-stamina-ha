@@ -421,6 +421,30 @@ def _terms(
     return terms
 
 
+def novelty_term(tail: float) -> Term:
+    """Return the optional visual term: how unlike this camera's usual view a snapshot looks.
+
+    Not counted from the journal like every other term. It comes from the AI search index,
+    only when the user turned it on, and `tail` is the share of the camera's own recent
+    snapshots that strayed at least as far from its usual view (see the search service).
+
+    Its surprisal is -log(tail) - 1. Over a camera's own snapshots `tail` is uniform, and the
+    mean of -log of a uniform share is exactly 1, so the term averages zero: it moves odd
+    frames up and ordinary ones down without shifting the scale the nightly thresholds were
+    calibrated on, which is why it can be left out of calibration. Floored at -1, where a
+    snapshot is as ordinary as this camera gets.
+    """
+    tail = min(max(tail, 1e-4), 1.0)
+    stranger = min(99, round((1.0 - tail) * 100))
+    return Term(
+        name="novelty",
+        label=f"stranger than {stranger}% of recent snapshots",
+        contribution=-math.log(tail) - 1.0,
+        seen=0,
+        subject="Looks (AI search)",
+    )
+
+
 def total(event: Event, previous: Event | None, model: Model) -> float:
     """Return only the number.
 
@@ -437,8 +461,13 @@ def score(
     previous: Event | None,
     names: dict[str, str] | None = None,
     labels: dict[str, str] | None = None,
+    novelty: float | None = None,
 ) -> Score:
     """Return how unusual this event is, and the sentence that says why.
+
+    `novelty` is the optional visual signal from the AI search index (see `novelty_term`),
+    or None where it is off, the search host did not answer, or the snapshot is missing. The
+    term is then simply absent, which is what every other score looks like.
 
     `previous` is the event before this one across every camera, and it is required rather
     than defaulted for a reason worth stating: the threshold is calibrated over a particular
@@ -449,6 +478,8 @@ def score(
     """
     names = names or {}
     terms = _terms(event, previous, model, names, labels)
+    if novelty is not None:
+        terms.append(novelty_term(novelty))
     summed = sum(term.contribution for term in terms)
     threshold = model.thresholds.get(event.camera)
     # The stricter of the two, and reported as such: the panel draws the line it was actually
@@ -480,6 +511,12 @@ def _reason(event: Event, terms: list[Term], profile: Profile, names: dict[str, 
         return f"{kind} at {_clock_time(event.minute_of_day)} — usual for {subject}."
 
     head = leading[0]
+    if head.name == "novelty":
+        # A picture has no count of occurrences behind it, so the fact it states is the rank.
+        sentence = f"{kind} on {subject} looks unlike what this camera usually sees, {head.label}"
+        if len(leading) > 1:
+            sentence += f", and {_phrase(leading[1], lead=False)}"
+        return f"{sentence}."
     opening = f"{kind} {_phrase(head)}"
 
     # The count includes this one, which is how a person counts.
@@ -521,6 +558,8 @@ def _phrase(term: Term, *, lead: bool = True) -> str:
         # Already a phrase in all of its forms: "nothing fired first", "3s after Gate",
         # "alongside Gate".
         return term.label
+    if term.name == "novelty":
+        return "looks unlike what this camera usually sees"
     if term.name == "signal" and term.subject:
         # A chosen signal has a name of its own, and the state alone is meaningless in a
         # sentence: "with armed_away" says nothing about what was armed.

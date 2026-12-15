@@ -350,3 +350,25 @@ class SearchTest(TestCase):
             ).status_code,
             401,
         )
+
+    def test_novelty_ranks_a_frame_against_its_camera(self):
+        """A frame unlike the camera's usual view has a small tail; a usual one does not."""
+        at = self.at - 20000
+        for index in range(60):
+            self._add(at + index * 60, (200 + index % 40, 10, 10))
+        self._add(at + 5000, "blue")
+        self._add(at + 6000, "blue", camera="quiet")
+        spans = [
+            ["front", at + 4999, at + 5009],
+            ["front", at - 1, at + 8],
+            ["front", at + 9000, at + 9010],
+            ["quiet", at + 5999, at + 6009],
+        ]
+        tails = self.client.post("/novelty", json={"spans": spans}).json()["tails"]
+        unusual, usual, empty, quiet = tails
+        self.assertLess(unusual, 0.05)
+        self.assertGreater(usual, 0.2)
+        # No frame in the span, and a camera with too little to compare against.
+        self.assertIsNone(empty)
+        self.assertIsNone(quiet)
+        self.assertEqual(self.client.post("/novelty", json={"spans": [["x"]]}).status_code, 400)

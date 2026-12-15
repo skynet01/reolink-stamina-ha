@@ -26,7 +26,8 @@
           "verify_tls": "Verify the recorder's HTTPS certificate",
           "visual_search": "Enable visual search for administrators",
           "search_external": "Use an external search service",
-          "search_cloudflare": "Allow Cloudflare vision checks"
+          "search_cloudflare": "Allow Cloudflare vision checks",
+          "search_novelty": "Let learning notice unusual-looking snapshots"
         },
         "data_description": {
           "hide_timer": "On: person, vehicle and animal, with motion as a filter. Off also brings back scheduled and unlabelled recordings, which dominate a 24/7 recorder.",
@@ -34,7 +35,8 @@
           "verify_tls": "Off suits the self-signed certificate Reolink ships. On only if you installed one this Home Assistant trusts.",
           "visual_search": "Send a snapshot from each camera to your search service when a detection starts. The service keeps images for seven days by default.",
           "search_external": "Leave off for the local Stamina Search app. Turn on to enter the address and token on the next page.",
-          "search_cloudflare": "Optional. Set up Workers AI on the search host first. Open the Stamina panel settings for the setup guides."
+          "search_cloudflare": "Optional. Set up Workers AI on the search host first. Open the Stamina panel settings for the setup guides.",
+          "search_novelty": "Optional, off by default. Adds one signal to Learning what is normal: how unlike a camera's usual view a detection's snapshot looks, measured by the AI search index on your network. Everything else stays counting."
         }
       },
       "external": {

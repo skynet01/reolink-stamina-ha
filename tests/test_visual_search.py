@@ -283,7 +283,7 @@ async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_searc
     with patch("custom_components.reolink_stamina.search_settings._pair", return_value="b" * 64):
         await client.send_json_auto_id({**cmd, "settings": settings})
         reply = await client.receive_json()
-    assert reply["result"] == settings
+    assert reply["result"] == {**settings, "search_novelty": False}
     await hass.async_block_till_done()
     saved = setup_search.entry.options
     assert saved["search_url"] == "http://local-stamina-search:8099"
@@ -496,3 +496,58 @@ async def test_learned_examples_admin_only(
     data.search = None
     await client.send_json_auto_id(command)
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+async def test_novelty_never_breaks_scoring(hass, setup_search):
+    search = setup_search.data.search
+    event = SimpleNamespace(camera="cam", kind="vehicle", started_at=1000.0, ended_at=1003.0)
+    still_on = SimpleNamespace(camera="cam", kind="person", started_at=2000.0, ended_at=None)
+    search._post = AsyncMock(return_value={"tails": [0.02, None]})
+    assert await search.novelty([event, still_on]) == {("cam", 1000.0): 0.02}
+    route, payload = search._post.call_args.args
+    assert route == "novelty"
+    assert payload == {"spans": [["cam", 999, 1009], ["cam", 1999, 2601]]}
+    for broken in (TimeoutError(), ValueError(), {"tails": [True, 2]}, {"tails": [0.1]}, {}):
+        if isinstance(broken, Exception):
+            search._post = AsyncMock(side_effect=broken)
+        else:
+            search._post = AsyncMock(return_value=broken)
+        assert await search.novelty([event, still_on]) == {}
+    assert await search.novelty([]) == {}
+
+
+async def test_relevance_asks_for_novelty_only_when_chosen(hass, hass_ws_client, setup_search):
+    data = setup_search.data
+    entry_id, channel = setup_search.camera.split(":")
+    command = {
+        "type": f"{DOMAIN}/relevance",
+        "entry_id": entry_id,
+        "channel": int(channel),
+        "start": "2026-01-01T00:00:00+00:00",
+        "end": "2026-01-02T00:00:00+00:00",
+    }
+    calls = []
+
+    async def window(**kwargs):
+        calls.append(kwargs.get("novelty"))
+        return []
+
+    data.relevance.analysis.async_window = window
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(command)
+    assert (await client.receive_json())["success"]
+    # Without reloading the entry: only the saved option changes.
+    data.search.entry = SimpleNamespace(
+        options={**setup_search.entry.options, "search_novelty": True}
+    )
+    await client.send_json_auto_id(command)
+    assert (await client.receive_json())["success"]
+    assert calls[0] is None
+    assert calls[1] == data.search.novelty
+
+
+async def test_search_settings_novelty_is_off_by_default(hass, hass_ws_client, setup_search):
+    setup_search.data.search.post = AsyncMock(return_value={})
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/search_settings"})
+    assert (await client.receive_json())["result"]["search_novelty"] is False

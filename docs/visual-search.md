@@ -24,6 +24,10 @@ The service embeds each frame whole and as overlapping square crops along its lo
 
 With search on, the chart of what a camera has learned shows a few snapshots from the index for the busiest times of each detection type. Select a bar on the chart for another hour. They are the detections the chart counted, so a pattern learned from the wrong thing is easy to see. Only administrators see them, the same as search.
 
+## Unusual-looking snapshots
+
+**Optional: let learning notice unusual-looking snapshots** in the settings is off by default. It lets [Learning what is normal](relevance.md) use the index for one extra signal: how unlike a camera's usual view a detection's first snapshot looks. The service groups each camera's recent snapshots into up to four typical views, then ranks a new snapshot by how far it is from the closest one. It needs at least 50 snapshots from the camera in the retention window. If the service doesn't answer within two seconds, scoring continues without it.
+
 ## Choose where search runs
 
 As an administrator, open the Stamina panel settings. Hover over an information icon or tap it for setup steps.

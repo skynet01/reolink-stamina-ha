@@ -13,6 +13,7 @@ grows rather than more expensive.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 import datetime as dt
 import logging
 import time
@@ -188,6 +189,7 @@ class Analysis:
         camera: str | None = None,
         names: dict[str, str] | None = None,
         labels: dict[str, str] | None = None,
+        novelty: Callable[[list[Event]], Awaitable[dict[tuple[str, float], float]]] | None = None,
     ) -> list[tuple[Event, Score]]:
         """Score the events in a window, oldest first.
 
@@ -214,13 +216,25 @@ class Analysis:
         transitions = await self._journal.async_transitions(since=since - _LEAD_IN, until=until)
         events = derive(self._hass, transitions)
 
-        found: list[tuple[Event, Score]] = []
-        for event, previous in preceded(events, scope=self._model.scope):
-            if since <= event.started_at < until and (camera is None or event.camera == camera):
-                found.append(
-                    (
-                        event,
-                        score(event, self._model, previous=previous, names=names, labels=labels),
-                    )
-                )
-        return found
+        wanted = [
+            (event, previous)
+            for event, previous in preceded(events, scope=self._model.scope)
+            if since <= event.started_at < until and (camera is None or event.camera == camera)
+        ]
+        # The optional visual term, asked for in one request. `novelty` must never raise and
+        # answers {} when the search host is down, so scoring goes on without the term.
+        tails = await novelty([event for event, _ in wanted]) if novelty and wanted else {}
+        return [
+            (
+                event,
+                score(
+                    event,
+                    self._model,
+                    previous=previous,
+                    names=names,
+                    labels=labels,
+                    novelty=tails.get((event.camera, event.started_at)),
+                ),
+            )
+            for event, previous in wanted
+        ]
