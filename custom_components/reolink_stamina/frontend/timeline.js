@@ -137,11 +137,12 @@ export function saveZoom(zoom) {
 export function coverage(track, continuous) {
   const blocks = [];
   for (const { start, end } of track) {
-    const last = blocks.at(-1);
-    if (continuous && last && end >= last.start) {
-      last.start = Math.min(last.start, start);
-      last.end = Math.max(last.end, end);
-    } else blocks.push({ start, end });
+    // One long file can bridge several shorter files already on the track.
+    let until = end;
+    while (continuous && blocks.length && until >= blocks.at(-1).start) {
+      until = Math.max(until, blocks.pop().end);
+    }
+    blocks.push({ start, end: until });
   }
   return blocks;
 }

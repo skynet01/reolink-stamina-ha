@@ -77,6 +77,8 @@ assert.deepEqual(coverage(spans, true).map((b) => [b.start / 1000, b.end / 1000]
 // What is painted is what can be seeked: even a one-second hole stays a hole.
 assert.equal(recordingAt(spans, 539500), undefined);
 assert.equal(coverage([span(50, 70), span(40, 60)], true).length, 1);
+assert.deepEqual(coverage([span(80, 90), span(50, 60), span(40, 85)], true),
+  [{ start: 40000, end: 90000 }]);
 assert.equal(spans[1].start, 600000); // the track itself is left alone
 
 // Tags carry detections only, and crowding merges them rather than dropping any.
@@ -281,3 +283,17 @@ assert.ok(list._range.first < 100 && list._range.last > 100);
 list._setItems([]);
 assert.equal(list._heights.size, 0);
 assert.equal(list._seen.size, 0);
+
+// Cached rows can outlive a recorder's connection. No implicit playback on fallback.
+let Timeline;
+globalThis.customElements = { get: () => null, define: (_, element) => { Timeline = element; } };
+await import("../../custom_components/reolink_stamina/frontend/views/timeline.js");
+const timeline = Object.assign(Object.create(Timeline.prototype), {
+  _useLocale() {}, _cancel() {}, _draw() {}, _camera: {}, _track: {}, _now: {}, _latest: {},
+});
+timeline.update({ ...picker, usableDevices: picker.usableDevices.slice(1) }, row, row.id);
+assert.equal(timeline.row.entry_id, "other");
+assert.equal(timeline._now.disabled, true);
+timeline.update(picker, { ...row, start: "unknown" }, null);
+assert.equal(timeline.row, next);
+assert.ok(Number.isFinite(timeline._center));

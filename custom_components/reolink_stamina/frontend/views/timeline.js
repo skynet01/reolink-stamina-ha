@@ -317,6 +317,7 @@ class RecordingTimeline extends HTMLElement {
       this._selected = null;
       this._playingId = null;
       this._rows = [];
+      this._lanesMemo = null;
       this._lanes = [];
       this._lane = this._current = null;
       this._closePop();
@@ -343,8 +344,16 @@ class RecordingTimeline extends HTMLElement {
     this._lanes = this._lanesMemo.lanes;
     const key = store.cameraKey(row.entry_id, row.channel);
     this._current = this._lanes.find((lane) => lane.key === key);
-    if (!this._current) return this.update(store, null, null, locale);
+    // The selected recorder may have gone offline while its cached rows are still
+    // in the list. Keep the other cameras usable without starting another stream.
+    if (!this._current?.rows.length) {
+      this._current = this._lanes.find((lane) => lane.rows.length);
+      if (!this._current) return this.update(store, null, null, locale);
+      row = this._current.rows[0].row;
+    }
     this._rows = this._current.rows;
+    // Ignore a malformed or zero-length cached row, just as cameraTrack does.
+    if (!(Date.parse(row.end) > Date.parse(row.start))) row = this._rows[0].row;
     this._continuous = store.allRecordings;
     this._camera.textContent = this._lanes.length > 1 ? `${this._lanes.length} cameras` : row.camera;
     this._camera.title = this._lanes.map((lane) => lane.name).join(", ");
