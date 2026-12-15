@@ -13,7 +13,7 @@ The official [Reolink integration][reolink] supplies every device, camera and re
 | | |
 | --- | --- |
 | **[One timeline across every device →](docs/timeline.md)** | Every camera's detections in a single list, with the clip one click away and the playhead already at the event. |
-| **[Search footage](docs/visual-search.md)** | Find new detections by describing what you saw. This fork uses a separate local search service and can check matches with Moondream or Cloudflare. |
+| **[Search footage](docs/visual-search.md)** | Describe what you saw to find new detections. Search runs on a separate host or in a Home Assistant app. Moondream and Cloudflare checks are optional. |
 | **[A second copy of what mattered →](docs/cloud-sync.md)** | A clip of each detection sent to your NAS or your own cloud, so the footage outlives the recorder it was written on. |
 | **[Learning what is normal →](docs/relevance.md)** | A record of what each camera usually sees, so the handful of events worth opening can be told from the hundreds that are not. |
 

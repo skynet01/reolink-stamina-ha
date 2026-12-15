@@ -46,7 +46,7 @@
           "search_token": "Search service token"
         },
         "data_description": {
-          "search_url": "Use HTTPS or a trusted private network, for example http://192.168.1.20:8099.",
+          "search_url": "Use an HTTPS address or the search host's private IP address with HTTP and port 8099.",
           "search_token": "Leave blank to keep the saved token for the same address."
         }
       },

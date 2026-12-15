@@ -33,7 +33,8 @@ const workers = () => cloudLink("Workers AI", USAGE_URL);
 
 /** What each option means, shown under it rather than only behind the (i). */
 function cloudHints(limit) {
-  const cap = limit ? `at most ${limit} checks a day` : "at most 100 checks a day by default";
+  const cap = limit === 0 ? "Cloudflare checks are disabled on this host."
+    : `Stamina allows up to ${limit ?? 100} image checks a day. Cloudflare measures usage separately.`;
   return el("ul", {class:"hints small dim"},
     el("li", {text:"After the local search ranks your snapshots, a larger vision model at Cloudflare looks at the top ones and confirms or rejects each."}),
     el("li", {text:"The local model ranks by likeness and can be fooled. The vision model reads the picture."}),
@@ -41,7 +42,7 @@ function cloudHints(limit) {
     el("li", {text:"This setting only allows the check. Each search has its own Double-check with Cloudflare box, off by default."}),
     el("li", {}, "Only that search's words and its top ten snapshots are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. ",
       cloudLink("Data usage", DATA_USAGE_URL)),
-    el("li", {}, `Workers Free includes 10,000 neurons a day, and Stamina allows ${cap} to stay inside it. Paid plans can charge for extra use. `,
+    el("li", {}, `${cap} Paid plans can charge for extra use. `,
       cloudLink("Check pricing", PRICING_URL), " or ", cloudLink("view usage", USAGE_URL), "."),
   );
 }

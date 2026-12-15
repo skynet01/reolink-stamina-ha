@@ -39,20 +39,22 @@ As an administrator, open the Stamina panel settings. Hover over an information 
 
 Use a Linux host with Docker Compose and CPU capacity for image indexing. The search service runs separately from Home Assistant. No desktop GPU is required. Model downloads need internet access.
 
-From the fork or the extracted bundle, run the following once. Replace the example IP with the search host's LAN address. Keep port 8099 private and restrict access to Home Assistant. HTTP sends the token and images in clear text, so use a trusted LAN or an HTTPS reverse proxy.
+Run these commands from the repository root. Replace `YOUR_LAN_IP` with the search host's LAN address. Keep port 8099 private and restrict access to Home Assistant. HTTP sends the token and images in clear text, so use a trusted LAN or an HTTPS reverse proxy.
 
 ```sh
 cd search_service
 umask 077
 test -e .env || {
-  echo 'STAMINA_BIND_IP=192.168.1.20'
+  echo 'STAMINA_BIND_IP=YOUR_LAN_IP'
   printf 'STAMINA_SEARCH_TOKEN=%s\n' "$(openssl rand -hex 32)"
 } > .env
 docker compose up -d --build
 docker compose exec ollama ollama pull moondream
 ```
 
-Install this fork's `custom_components/reolink_stamina` directory in Home Assistant and restart Core. Use the service address (for example `http://192.168.1.20:8099`) and the search token from the private `.env` file. Wait for a new detection to appear in a recording. Only administrators can search.
+Install `custom_components/reolink_stamina` in Home Assistant and restart Core. Enter `http://YOUR_LAN_IP:8099` and the search token from the private `.env` file. Wait for a new detection to appear in a recording. Only administrators can search.
+
+Keep Home Assistant websocket debug logging off when entering tokens or viewing snapshots. Debug logs can include entire messages.
 
 If the host has little memory, start just the index with `docker compose up -d --build search`. Local ranking works without Ollama. To change retention, set `STAMINA_RETENTION_DAYS` to 1 through 30 in `.env` and run `docker compose up -d`.
 
