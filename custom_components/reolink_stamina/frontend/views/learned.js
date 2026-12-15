@@ -297,7 +297,7 @@ export class LearnedSheet extends HTMLElement {
     this._built = false;
     this._kind = null;
     this._hour = null;
-    this._shots = new Map();
+    this._shots = null;
   }
 
   set api(api) {
@@ -320,7 +320,7 @@ export class LearnedSheet extends HTMLElement {
     // options already say. Fetched when a kind is shown, never before the sheet opens.
     this._targets = targets;
     this._examples = examples;
-    this._shots = new Map();
+    const session = this._shots = new Map();
 
     this._title.textContent = title;
     this._eyebrow.textContent = eyebrow;
@@ -329,8 +329,11 @@ export class LearnedSheet extends HTMLElement {
     this._sheet.showModal();
 
     try {
-      this._profile = await this._api.relevanceProfile(targets);
+      const profile = await this._api.relevanceProfile(targets);
+      if (!this._sheet.open || session !== this._shots) return;
+      this._profile = profile;
     } catch (err) {
+      if (!this._sheet.open || session !== this._shots) return;
       this._sub.textContent = "";
       this._body.replaceChildren(
         el("div", { class: "note", text: String(err?.message || err) })
@@ -350,6 +353,12 @@ export class LearnedSheet extends HTMLElement {
       "dialog",
       {
         class: "sheet",
+        onclose: () => {
+          // A close event can arrive after a different camera has already opened.
+          if (this._sheet.open) return;
+          this._shots = null;
+          this._body.replaceChildren();
+        },
         // showModal focuses the first focusable child, which would open the sheet with a
         // ring around its close button. The dialog takes focus itself instead.
         tabindex: "-1",
@@ -650,16 +659,17 @@ export class LearnedSheet extends HTMLElement {
     const kind = chosen.kind;
     const wanted = bands.map((band) => [band.start, band.end]);
     const key = `${kind}|${JSON.stringify(wanted)}`;
-    if (!this._shots.has(key)) {
-      this._shots.set(key, this._api.learnedExamples(this._targets, kind, wanted));
+    const session = this._shots;
+    if (!session.has(key)) {
+      session.set(key, this._api.learnedExamples(this._targets, kind, wanted));
     }
-    this._shots.get(key).then(
+    session.get(key).then(
       (result) => {
         if (!section.isConnected) return;
         rows.forEach((shots, index) => this._fillShots(shots, result?.bands?.[index]?.images || []));
       },
       () => {
-        this._shots.delete(key);
+        session.delete(key);
         if (!section.isConnected) return;
         rows.forEach((shots) => {
           shots.replaceWith(

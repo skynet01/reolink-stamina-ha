@@ -32,4 +32,25 @@ assert.deepEqual(await api.learnedExamples([{ entryId: "a", channel: 2 }], "vehi
   kind: "vehicle",
   bands: [[3, 6]],
 });
-console.log("  6/6 learned snapshot checks passed");
+// A slow profile must not request stills using the next camera's targets.
+globalThis.HTMLElement = class {};
+globalThis.customElements = { get: () => true };
+const { LearnedSheet } = await import("../../custom_components/reolink_stamina/frontend/views/learned.js");
+let finish;
+const pending = new Promise((resolve) => { finish = resolve; });
+const rendered = [];
+const sheet = {
+  _built: true, _title: {}, _eyebrow: {}, _sub: {},
+  _body: { replaceChildren() {} },
+  _sheet: { open: true, showModal() {} },
+  _api: { relevanceProfile: (target) => target === "first" ? pending : target },
+  _render() { rendered.push(this._profile); },
+};
+const open = (targets) => LearnedSheet.prototype.open.call(sheet, { targets, examples: true });
+const first = open("first");
+await open("second");
+finish("first");
+await first;
+assert.deepEqual(rendered, ["second"]);
+assert.equal(sheet._profile, "second");
+console.log("  ok learned snapshots");
