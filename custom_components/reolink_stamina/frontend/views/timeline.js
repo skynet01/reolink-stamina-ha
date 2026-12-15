@@ -39,7 +39,8 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .scale { font:11px ui-monospace,monospace; color:var(--rv-text-dim); min-width:4ch; text-align:center; }
 .track { flex:1; min-height:0; position:relative; overflow:clip; touch-action:none;
   cursor:grab; user-select:none; font:11px ui-monospace,monospace; }
-.ruler { position:absolute; inset:0; z-index:1; }
+.ruler { position:absolute; inset:0; z-index:1;
+  --selection:color-mix(in srgb,#9561ff 74%,var(--rv-text)); }
 .track:active { cursor:grabbing; }
 .tick,.segment,.needle,.tag,.pop,.leaders { position:absolute; }
 .tick { left:0; right:0; border-top:1px solid var(--rv-line); }
@@ -48,14 +49,17 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tick span { position:absolute; top:-7px; left:${GUTTER}px; background:var(--rv-surface); color:var(--rv-text-dim); }
 .segment { left:${BAR}px; width:${BAR_WIDTH}px; border-radius:3px;
   background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
-.segment.active { background:var(--rv-accent); }
 .rail { position:absolute; top:-50%; height:200%; }
 .rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
   transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
 .rail:hover { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
 .rail:hover::before { background:var(--rv-accent); }
-.rail:hover .segment { background:var(--rv-accent); }
-.ruler:has(.rail:hover) .rail:not(:hover) { opacity:.45; }
+.rail:hover .segment:not(.active) { background:var(--rv-accent); }
+.ruler:has(.rail:hover) .rail:not(:hover,.selected) { opacity:.45; }
+.rail.selected { background:color-mix(in srgb,var(--selection) 16%,transparent); }
+.rail.selected::before { width:2px; background:var(--selection); }
+.rail .segment.active { background:var(--selection); box-shadow:0 0 0 1px var(--rv-surface); }
+.multi .rail .segment.active { transform:scaleX(1.5); }
 .ruler.multi .tick { pointer-events:none; }
 .ruler.multi .tick::before { display:none; }
 .ruler.multi .tick span { z-index:4; padding:2px 4px; font-size:10px; border-radius:4px;
@@ -88,6 +92,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tag.dot { height:12px; margin-top:5px; }
 .tag.dot .chip { width:var(--thickness); height:var(--thickness); background:currentColor; border:none;
   box-shadow:0 0 0 1px var(--rv-surface); outline:none; transform:none; }
+.tag.lane.active .chip { outline:2px solid var(--selection); outline-offset:1px; }
 @media (prefers-reduced-motion: reduce) { .tag.lane .chip { transition:none; } }
 .tag:hover .chip, .tag[aria-expanded="true"] .chip { box-shadow:inset 0 0 0 1.5px currentColor; }
 .needle { top:50%; left:0; right:0; z-index:2; border-top:1px solid #dc3131; pointer-events:none; }
@@ -679,8 +684,10 @@ class RecordingTimeline extends HTMLElement {
       nodes.push(lane.rail);
       lane.x = left + (i + 0.5) * this._pitch;
       for (const { start, end } of lane.blocks) bar(lane, start, end, "segment");
-      const playing = lane.rows.find(({ row }) => row.id === this._playingId);
-      if (playing) bar(lane, playing.start, playing.end, "segment active");
+      if (lane === this._current && this._playingId === this._selected.id) {
+        lane.rail.classList.add("selected");
+        bar(lane, Date.parse(this._selected.start), Date.parse(this._selected.end), "segment active");
+      }
       const groups = layoutTags(lane.hits, (t) => y(t) + this._buffer, {
         size: CHIP, height: height + 2 * this._buffer,
       });

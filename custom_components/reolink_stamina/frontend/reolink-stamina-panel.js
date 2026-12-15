@@ -520,10 +520,9 @@ class ReolinkStaminaPanel extends HTMLElement {
       onkeydown: (event) => this._onGutterKey(event),
       ondblclick: () => this._setTimelineWidth(null),
     });
-    const seekRecording = ({ detail: { row, seek } }) => {
-      this._pendingSeek = { id: row.id, seek };
+    const seekRecording = ({ type, detail: { row, seek } }) => {
+      this._pendingSeek = { id: row.id, seek, center: type === "timeline-seek" };
       this._store.selectEvent(row.id);
-      this._list.focusEvent(row.id);
     };
     this._timeline.addEventListener("timeline-seek", seekRecording);
     this._search.addEventListener("search-seek", seekRecording);
@@ -785,10 +784,12 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._player.store = store;
     this._player.api = this._api;
     if (selected) {
-      const seek = this._pendingSeek?.id === selected.id ? this._pendingSeek.seek : null;
-      this._player.setEvent(selected, seek);
+      const pending = this._pendingSeek?.id === selected.id ? this._pendingSeek : null;
       this._pendingSeek = null;
+      this._player.setEvent(selected, pending?.seek ?? null);
       this._player.syncFromStore();
+      // Opening the player changes the list width and can rewrap the rows.
+      if (pending) this._list.focusEvent(selected.id, pending.center ? "center" : "nearest");
     } else {
       this._player.setEvent(null);
     }

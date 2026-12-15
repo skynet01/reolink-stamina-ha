@@ -683,11 +683,10 @@ export class EventList extends HTMLElement {
     next.scrollIntoView({ block: "nearest" });
   }
 
-  /** Move focus to the row for an event, used when stepping from the player. */
-  focusEvent(id) {
-    const rows = [...this._list.querySelectorAll("button.event")];
-    const row = rows.find((node) => node.__key === id);
-    if (row) row.scrollIntoView({ block: "nearest" });
+  /** Reveal a recording without taking keyboard focus from the control that selected it. */
+  focusEvent(id, block = "nearest") {
+    const row = [...this._list.querySelectorAll("button.event")].find((node) => node.__key === id);
+    row?.scrollIntoView({ block, inline: "nearest" });
   }
 }
 
