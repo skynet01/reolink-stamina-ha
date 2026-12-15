@@ -29,7 +29,7 @@ def views(frame: Image.Image) -> list[Image.Image]:
     224x224. Full-height squares magnify it by the aspect ratio. 16:9 gives three crops, 4:3
     two, a 32:9 dual-lens panorama five. Square frames get four overlapping quadrants.
     Cost: one encoder pass per view, so a 16:9 frame costs 4x a single embedding (about
-    60 ms on an M4 Mac mini, roughly 1 s on a Raspberry Pi 5 at two threads).
+    60 ms measured on an M4 Mac mini; a Raspberry Pi 5 is untested, estimated near 1 s).
     """
     width, height = frame.size
     whole = ImageOps.pad(frame, (224, 224), color=_PAD)
