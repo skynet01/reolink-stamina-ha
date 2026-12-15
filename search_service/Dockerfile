@@ -10,7 +10,7 @@ COPY __init__.py clip.py search_service/
 USER stamina
 RUN python -c 'from search_service.clip import Clip; Clip()'
 ENV HF_HUB_OFFLINE=1
-COPY server.py vision.py start.py search_service/
+COPY server.py vision.py labels.py start.py search_service/
 USER root
 EXPOSE 8099
 CMD ["python", "-m", "search_service.start"]
