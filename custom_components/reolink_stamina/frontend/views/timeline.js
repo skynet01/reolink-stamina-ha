@@ -52,10 +52,13 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .rail { position:absolute; top:-50%; height:200%; }
 .rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
   transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
-.rail:hover { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
-.rail:hover::before { background:var(--rv-accent); }
-.rail:hover .segment:not(.active) { background:var(--rv-accent); }
-.ruler:has(.rail:hover) .rail:not(:hover,.selected) { opacity:.45; }
+.rail.hovered { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
+.rail.hovered::before { background:var(--rv-accent); }
+.rail.hovered .segment:not(.active) { background:var(--rv-accent); }
+.ruler.has-hover .rail:not(.hovered,.selected) { opacity:.45; }
+.ruler.moving { pointer-events:none; will-change:transform; }
+.preview-dots { position:absolute; top:-2px; left:-2px; width:4px; height:4px;
+  border-radius:50%; pointer-events:none; }
 .rail.selected { background:color-mix(in srgb,var(--selection) 16%,transparent); }
 .rail.selected::before { width:2px; background:var(--selection); }
 .rail .segment.active { background:var(--selection); box-shadow:0 0 0 1px var(--rv-surface); }
@@ -69,6 +72,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   padding:4px 7px; border-radius:var(--rv-radius-sm); border:1px solid var(--rv-line);
   background:var(--rv-surface-raised); color:var(--rv-text); box-shadow:var(--rv-shadow);
   font:600 12px system-ui,sans-serif; }
+.camera-tip time { display:block; font:11px ui-monospace,monospace; white-space:nowrap; }
 .leaders { inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; }
 .leaders line { stroke:var(--tone); stroke-width:1.5; stroke-linecap:round; }
 .leaders .notch { stroke-width:1; opacity:.9; }
@@ -147,7 +151,9 @@ class RecordingTimeline extends HTMLElement {
     this._out = zoom(1, "Zoom out", "mdi:magnify-minus-outline");
     this._layer = el("div", { class: "ruler" });
     this._stamp = el("span");
-    this._tip = el("div", { class: "camera-tip", role: "tooltip", hidden: true });
+    this._tipName = el("div");
+    this._tipTime = el("time");
+    this._tip = el("div", { class: "camera-tip", role: "tooltip", hidden: true }, this._tipName, this._tipTime);
     this._tags = new Map();
     this._pop = el("div", { class: "pop", role: "group", "aria-label": "Detection times", hidden: true,
       onfocusout: (e) => this._blurred(e) });
@@ -158,7 +164,7 @@ class RecordingTimeline extends HTMLElement {
       onpointerover: (e) => this._hover(e),
       onpointerleave: () => {
         this._cancelHover();
-        this._tip.hidden = true;
+        this._highlight(null);
         if (!this._pinned) this._closeSoon();
       },
       onpointermove: (e) => this._move(e),
@@ -171,6 +177,7 @@ class RecordingTimeline extends HTMLElement {
       if (e.target.closest?.(".pop")) return;
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) return this._changeZoom(Math.sign(e.deltaY));
+      if (!this._moving) this._startMotion();
       this._browse(this._center - e.deltaY * (e.deltaMode ? 16 : 1) * this._scale);
     }, { passive: false });
     this._day = el("span", { class: "day" });
@@ -299,6 +306,7 @@ class RecordingTimeline extends HTMLElement {
 
   _cancel() {
     clearTimeout(this._timer);
+    this._endMotion();
     cancelAnimationFrame(this._frame);
     this._frame = null;
     this._drag = null;
@@ -332,8 +340,24 @@ class RecordingTimeline extends HTMLElement {
     if (this._drag?.id !== e.pointerId) return;
     const dy = e.clientY - this._drag.y;
     if (!this._drag.moved && Math.abs(dy) < 4) return;
+    if (!this._drag.moved) this._startMotion();
     this._drag.moved = true;
     this._center = this._clamp(this._drag.center + dy * this._scale);
+    this._queueSlide();
+  }
+
+  _startMotion() {
+    this._dismiss();
+    this._moving = true;
+    this._layer.classList.add("moving");
+  }
+
+  _endMotion() {
+    this._moving = false;
+    this._layer.classList.remove("moving");
+  }
+
+  _queueSlide() {
     this._frame ??= requestAnimationFrame(() => {
       this._frame = null;
       this._slide();
@@ -380,22 +404,28 @@ class RecordingTimeline extends HTMLElement {
   // Translate the buffered ruler between paints. Only the fixed needle needs fresh text.
   _slide() {
     const delta = (this._center - this._origin) / this._scale;
-    if (!Number.isFinite(delta) || Math.abs(delta) >= this._buffer || this._popKey) return this._draw();
+    if (!Number.isFinite(delta) || Math.abs(delta) >= this._buffer ||
+        (this._preview && !this._moving)) return this._draw();
     this._layer.style.transform = `translate3d(0,${delta}px,0)`;
+    const open = this._tags.get(this._popKey);
+    if (open) this._place({ top: open.tag.top + delta });
     this._updateStamp();
   }
 
   _browse(time) {
     this._browsing = true;
-    this._pan(time);
+    this._center = this._clamp(time);
+    this._queueSlide();
     clearTimeout(this._timer);
     this._timer = setTimeout(() => this._commit(), 200);
   }
 
   _commit() {
+    this._endMotion();
     const hit = recordingAt(this._lane.rows, this._center);
     // Leave the ruler in a gap until the user moves it or returns to playback.
     if (hit) this._select(hit.row, Math.floor((this._center - hit.start) / 1000));
+    else this._slide();
   }
 
   _select(row, seek) {
@@ -461,27 +491,47 @@ class RecordingTimeline extends HTMLElement {
     this._select(hit.row, hitSeek(hit));
   }
 
+  _highlight(rail) {
+    if (this._hoverRail !== rail) {
+      this._hoverRail?.classList.remove("hovered");
+      this._hoverRail = rail;
+      rail?.classList.add("hovered");
+      this._layer.classList.toggle("has-hover", Boolean(rail));
+    }
+    if (!rail) this._tip.hidden = true;
+  }
+
+  _pointerTime() {
+    const value = this._clocks.seconds.format(timeAt(this._center, this._pointerOffset, this._scale));
+    if (this._tipTime.textContent !== value) this._tipTime.textContent = value;
+  }
+
   _hover(e) {
-    if (this._drag || e.pointerType !== "mouse") return;
+    if (this._drag || this._moving || e.pointerType !== "mouse") return;
     // Closed on purpose, it stays closed until the mouse really moves. Redrawing the tags
     // under a resting pointer reports it as entering them again, every second of playback.
     const was = this._dismissed;
     if (was && Math.abs(e.clientX - was.x) <= 2 && Math.abs(e.clientY - was.y) <= 2) return;
     this._dismissed = null;
     this._pointerAt = { x: e.clientX, y: e.clientY };
-    const rail = e.target.closest(".rail");
-    this._tip.hidden = !rail || Boolean(this._popKey);
-    if (!this._tip.hidden) {
-      const box = this._track.getBoundingClientRect();
-      if (this._tip.textContent !== rail.dataset.name) this._tip.textContent = rail.dataset.name;
-      const y = e.clientY - box.top;
-      const h = this._tip.offsetHeight;
-      const x = Math.min(e.clientX - box.left + 10, box.width - this._tip.offsetWidth - 5);
-      this._tip.style.left = Math.max(5, x) + "px";
-      this._tip.style.top = (y > h + 14 ? y - h - 10 : y + 10) + "px";
+    if (e.target.closest(".pop")) {
+      clearTimeout(this._popTimer);
+      return;
     }
-    const tag = e.target.closest(".tag");
-    const key = tag?.dataset.key;
+    const key = e.target.closest(".tag")?.dataset.key;
+    const rail = this._tags.get(key)?.tag.rail || e.target.closest(".rail");
+    const box = rail && !key ? this._track.getBoundingClientRect() : null;
+    this._highlight(rail);
+    this._tip.hidden = !rail || Boolean(key);
+    if (box) {
+      if (this._tipName.textContent !== rail.dataset.name) this._tipName.textContent = rail.dataset.name;
+      const y = e.clientY - box.top;
+      this._pointerOffset = y - box.height / 2;
+      this._pointerTime();
+      this._tip.style.left = "5px";
+      this._tip.style.top = (y > 60 ? y - 10 : y + 10) + "px";
+      this._tip.style.transform = y > 60 ? "translateY(-100%)" : "";
+    }
     if (this._hoverKey !== key) this._cancelHover();
     if (key) {
       clearTimeout(this._popTimer);
@@ -492,8 +542,7 @@ class RecordingTimeline extends HTMLElement {
         this._cancelHover();
         if (this._tags.get(key)?.node.matches(":hover")) this._showPop(key, false);
       }, 350);
-    } else if (e.target.closest(".pop")) clearTimeout(this._popTimer);
-    else if (!this._pinned && this._popKey) this._closeSoon();
+    } else if (!this._pinned && this._popKey) this._closeSoon();
   }
 
   _cancelHover() {
@@ -509,7 +558,7 @@ class RecordingTimeline extends HTMLElement {
 
   /** Close it because the user said so: nothing but a real move or a deliberate focus reopens it. */
   _dismiss() {
-    this._tip.hidden = true;
+    this._highlight(null);
     this._dismissed = this._pointerAt || { x: NaN, y: NaN };
     this._closePop();
   }
@@ -644,7 +693,7 @@ class RecordingTimeline extends HTMLElement {
     if (!this._selected || !this._rows.length) return;
     const height = this._track.clientHeight;
     if (!height) return;
-    this._tip.hidden = true;
+    this._highlight(null);
     this._buffer = Math.ceil(height / 2);
     this._origin = this._center;
     this._layer.style.transform = "";
@@ -697,6 +746,7 @@ class RecordingTimeline extends HTMLElement {
         tag.first -= this._buffer;
         tag.last -= this._buffer;
         tag.x = lane.x;
+        tag.rail = lane.rail;
         tags.push(tag);
       }
     }
@@ -712,11 +762,19 @@ class RecordingTimeline extends HTMLElement {
       }
     } else nodes.push(this._leaders(tags, y));
     const shown = new Map();
-    for (const tag of tags) {
-      const key = `${tag.hit.row.id}|${tag.hit.kind}|${tag.hit.time}`;
-      const node = this._tag(tag, key, width);
-      shown.set(key, { tag, node });
-      nodes.push(node);
+    this._preview = multi && this._moving;
+    if (this._preview) {
+      // Draw all moving markers in one paint, without rebuilding interactive controls.
+      const dots = tags.map((tag) =>
+        `${tag.x}px ${tag.top + CHIP / 2}px var(--rv-tone-${triggerMeta(tag.hit.kind).tone})`);
+      if (dots.length) nodes.push(el("div", { class: "preview-dots", style: { boxShadow: dots.join(",") } }));
+    } else {
+      for (const tag of tags) {
+        const key = `${tag.hit.row.id}|${tag.hit.kind}|${tag.hit.time}`;
+        const node = this._tag(tag, key, width);
+        shown.set(key, { tag, node });
+        nodes.push(node);
+      }
     }
     this._tags = shown;
     if (this._popKey && !shown.has(this._popKey)) this._closePop();
@@ -768,6 +826,7 @@ class RecordingTimeline extends HTMLElement {
 
   _updateStamp() {
     if (!this._selected || !this._lane) return;
+    if (!this._tip.hidden) this._pointerTime();
     const stamp = this._clocks.seconds.format(this._center);
     const gap = !recordingAt(this._lane.rows, this._center);
     this._stamp.textContent = stamp;
