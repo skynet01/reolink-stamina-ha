@@ -6,7 +6,7 @@ import asyncio
 from collections import deque
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.setup import async_setup_component
@@ -267,6 +267,52 @@ async def test_endpoint_validation():
     assert not valid_endpoint("https://example.org", "short")
     assert not valid_endpoint("https://user:pass@example.org", TOKEN)
     assert not valid_endpoint("https://example.org/redirect", TOKEN)
+    for suffix in ("?", "#", "\n", " bad", ":99999"):
+        assert not valid_endpoint("https://example.org" + suffix, TOKEN)
+
+
+async def test_bridge_bounds_replies_and_stops_on_rotation(hass, setup_search):
+    search = setup_search.data.search
+    with patch("custom_components.reolink_stamina.visual_search.async_get_clientsession") as get:
+        post = get.return_value.post
+        response = post.return_value.__aenter__.return_value = MagicMock()
+        response.content_type = "application/json"
+        chunks = response.content.iter_chunked.return_value
+        for status in (401, 307, 503):
+            response.status = status
+            with pytest.raises(ValueError):
+                await search.post("status", {})
+            assert post.call_args.kwargs["allow_redirects"] is False
+        response.status = 200
+        for parts in ([b"[]"], [b"{"], [b"x" * 65536] * 5):
+            chunks.__aiter__.return_value = parts
+            with pytest.raises(ValueError):
+                await search.post("status", {})
+        chunks.__aiter__.return_value = [b'{"ok":', b"true}"]
+        assert await search.post("status", {}) == {"ok": True}
+        post.reset_mock()
+        search.entry = SimpleNamespace(options={**OPTIONS, "search_token": "b" * 48})
+        with pytest.raises(ValueError):
+            await search.post("index", {})
+        post.assert_not_called()
+
+
+async def test_cancelled_capture_releases_camera(hass, setup_search):
+    search = setup_search.data.search
+    started = asyncio.Event()
+
+    async def wait_for_camera(*args, **kwargs):
+        started.set()
+        await asyncio.Future()
+
+    setup_search.api.get_snapshot = wait_for_camera
+    camera = setup_search.camera
+    search.post = AsyncMock()
+    search.detection(camera, "motion")
+    await asyncio.wait_for(started.wait(), 2)
+    await hass.config_entries.async_unload(setup_search.entry.entry_id)
+    assert not search._active and not search._full and not search._kinds
+    search.post.assert_not_awaited()
 
 
 async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_search):
@@ -470,11 +516,22 @@ async def test_learned_examples_admin_only(
                 {
                     "id": "0",
                     "images": [
-                        {"camera": setup_search.camera, "at": 1767582000, "jpeg": "anBlZw=="},
+                        {"camera": setup_search.camera, "at": 1767582000, "jpeg": "/9j/2Q=="},
                         {"camera": "someone:else", "at": 1767582000, "jpeg": "anBlZw=="},
                     ],
                 },
-                {"id": "1", "images": []},
+                {
+                    "id": "1",
+                    "images": [
+                        None,
+                        {"camera": setup_search.camera, "at": 2**40, "jpeg": "/9j/2Q=="},
+                        {
+                            "camera": setup_search.camera,
+                            "at": 1767582000,
+                            "jpeg": "https://example.org",
+                        },
+                    ],
+                },
             ]
         }
     )
@@ -488,7 +545,7 @@ async def test_learned_examples_admin_only(
     result = (await client.receive_json())["result"]
     assert [band["start"] for band in result["bands"]] == [3, 22]
     (image,) = result["bands"][0]["images"]
-    assert image["src"] == "data:image/jpeg;base64,anBlZw=="
+    assert image["src"] == "data:image/jpeg;base64,/9j/2Q=="
     # Local time, in Home Assistant's zone (the test default is US/Pacific).
     assert image["at"] == "2026-01-04T19:00:00-08:00"
     assert result["bands"][1]["images"] == []

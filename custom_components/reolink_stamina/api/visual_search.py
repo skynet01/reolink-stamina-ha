@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -15,7 +16,6 @@ import voluptuous as vol
 
 from ..const import DOMAIN
 from ..relevance.journal import camera_key
-from ..reolink_registry import async_discover_devices
 from ..search_settings import (
     CONF_CLOUD,
     CONF_EXTERNAL,
@@ -58,11 +58,7 @@ async def ws_visual_search(
             msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Visual search unavailable"
         )
         return
-    cameras = {
-        camera_key(device.entry_id, camera.channel)
-        for device in async_discover_devices(hass, include_all_devices=True)
-        for camera in device.cameras
-    }
+    cameras = set(_camera_names(hass))
     windows = recording_windows(data.cache, data.options.browse_stream, msg["events"], cameras)
     # "cat in the morning" searches for "cat" in frames taken in the local morning.
     query, ranges = parse_time_of_day(msg["query"])
@@ -83,7 +79,8 @@ async def ws_visual_search(
                 CONF_CLOUD, False
             )
         result = await data.search.post("search", payload, legacy=("detections",))
-        if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
+        matches = result.get("matches")
+        if not isinstance(matches, list) or any(not isinstance(m, dict) for m in matches):
             raise ValueError
     except (TimeoutError, ClientError, ValueError):
         connection.send_error(
@@ -146,6 +143,21 @@ async def ws_search_settings(
 _HOUR = vol.All(vol.Coerce(int), vol.Range(min=0, max=24))
 
 
+def _valid_image(image: Any, cameras: list[str]) -> bool:
+    """Only build inline JPEGs for requested cameras with plausible capture times."""
+    if not isinstance(image, dict) or image.get("camera") not in cameras:
+        return False
+    at, jpeg = image.get("at"), image.get("jpeg")
+    return (
+        type(at) is int
+        and 0 <= at <= time.time() + 60
+        and isinstance(jpeg, str)
+        and 0 < len(jpeg) <= 512 * 1024
+        and len(jpeg) % 4 == 0
+        and re.fullmatch(r"/9j/[A-Za-z0-9+/]*={0,2}", jpeg) is not None
+    )
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/learned_examples",
@@ -176,7 +188,14 @@ async def ws_learned_examples(
             msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Visual search unavailable"
         )
         return
-    cameras = [camera_key(t["entry_id"], t["channel"]) for t in msg["targets"]]
+    names = _camera_names(hass)
+    cameras = list(
+        dict.fromkeys(
+            camera
+            for t in msg["targets"]
+            if (camera := camera_key(t["entry_id"], t["channel"])) in names
+        )
+    )
     bands = [(start % 24, end % 24) for start, end in msg["bands"]]
     zone = await dt_util.async_get_time_zone(hass.config.time_zone)
     zone = zone or dt_util.get_default_time_zone()
@@ -191,13 +210,17 @@ async def ws_learned_examples(
                 "limit": msg["limit"],
             },
         )
-        groups = {group["id"]: group["images"] for group in result["groups"]}
+        groups = {}
+        for group in result["groups"]:
+            images = group["images"]
+            if not isinstance(images, list) or len(images) > msg["limit"]:
+                raise ValueError
+            groups[group["id"]] = images
     except (TimeoutError, ClientError, ValueError, KeyError, TypeError):
         connection.send_error(
             msg["id"], "search_unavailable", "Check the visual search service and token."
         )
         return
-    names = _camera_names(hass)
     connection.send_result(
         msg["id"],
         {
@@ -214,7 +237,7 @@ async def ws_learned_examples(
                             "src": f"data:image/jpeg;base64,{image['jpeg']}",
                         }
                         for image in groups.get(str(index), [])
-                        if image.get("camera") in cameras and isinstance(image.get("jpeg"), str)
+                        if _valid_image(image, cameras)
                     ],
                 }
                 for index, (start, end) in enumerate(bands)

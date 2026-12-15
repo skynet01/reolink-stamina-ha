@@ -16,7 +16,9 @@ from aiohttp import ClientTimeout
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.json import json_bytes
 from homeassistant.util import dt as dt_util
+from homeassistant.util.json import json_loads_object
 from yarl import URL
 
 from .cache import VodCache
@@ -45,6 +47,7 @@ HOURLY_SNAPSHOTS = 60
 SPAN_TAIL = 8
 SPAN_LIMIT = 600
 SPANS_PER_WINDOW = 64
+MAX_BODY = 6 * 1024**2
 
 
 class _Normality(Protocol):
@@ -60,6 +63,10 @@ class _Rejected(ValueError):
 
 def valid_endpoint(url: str, token: str) -> bool:
     """Require a bare HTTPS origin or a private LAN address for plain HTTP."""
+    if not isinstance(token, str) or not isinstance(url, str) or len(url) > 1024:
+        return False
+    if any(c.isspace() or not c.isprintable() or c in "?#\\" for c in url):
+        return False
     if not (
         32 <= len(token) <= 256 and token.isascii() and token.isprintable() and " " not in token
     ):
@@ -348,7 +355,9 @@ class VisualSearch:
                 frame = {
                     "camera": camera,
                     "at": at,
-                    "image": base64.b64encode(image).decode("ascii"),
+                    "image": (
+                        await self.hass.async_add_executor_job(base64.b64encode, image)
+                    ).decode("ascii"),
                     "kinds": sorted(self._kinds[camera]),
                 }
                 await self.post("index", frame, legacy=("kinds",))
@@ -387,7 +396,7 @@ class VisualSearch:
                 result = await self._post("novelty", {"spans": spans})
             tails = result["tails"]
         except Exception:  # a learning signal must never break scoring
-            _LOGGER.debug("Visual novelty unavailable, scoring without it", exc_info=True)
+            _LOGGER.debug("Visual novelty unavailable, scoring without it")
             return {}
         if not isinstance(tails, list) or len(tails) != len(events):
             return {}
@@ -401,23 +410,37 @@ class VisualSearch:
         self, route: str, payload: dict[str, Any], legacy: tuple[str, ...] = ()
     ) -> dict[str, Any]:
         """Send a request, dropping `legacy` fields for a service that predates them."""
-        if self._legacy:
+        if self._legacy and legacy:
             return await self._post(route, _without(payload, legacy))
         try:
             return await self._post(route, payload)
         except _Rejected:
             if not legacy:
                 raise
-        result = await self._post(route, _without(payload, legacy))
+            stripped = _without(payload, legacy)
+            if stripped == payload:
+                raise
+        result = await self._post(route, stripped)
         self._legacy = True
         return result
 
     async def _post(self, route: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Send a request without ever forwarding the credential on redirects."""
+        body = await self.hass.async_add_executor_job(json_bytes, payload)
+        if len(body) > MAX_BODY:
+            raise ValueError("Visual search request too large")
+        # A settings save can replace the host or token before HA unloads this runtime.
+        options = self.entry.options
+        if (
+            not options.get(CONF_SEARCH)
+            or options.get(CONF_TOKEN) != self._token
+            or options.get(CONF_URL, "").rstrip("/") != self._url
+        ):
+            raise ValueError("Visual search settings changed")
         async with async_get_clientsession(self.hass).post(
             f"{self._url}/{route}",
-            json=payload,
-            headers={"Authorization": f"Bearer {self._token}"},
+            data=body,
+            headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"},
             allow_redirects=False,
             timeout=ClientTimeout(total=135 if payload.get("verify") else 20, connect=5),
         ) as response:
@@ -425,7 +448,16 @@ class VisualSearch:
                 raise _Rejected("Visual search service rejected the request")
             if response.status != 200:
                 raise ValueError("Visual search service unavailable")
-            return await response.json()
+            if response.content_type != "application/json":
+                raise ValueError("Invalid visual search response")
+            # Check decoded chunks too, since Content-Length may be compressed or absent.
+            limit = MAX_BODY if route == "examples" else 256 * 1024
+            reply = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                if len(reply) + len(chunk) > limit:
+                    raise ValueError("Visual search response too large")
+                reply.extend(chunk)
+            return await self.hass.async_add_executor_job(json_loads_object, reply)
 
 
 def _without(payload: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
