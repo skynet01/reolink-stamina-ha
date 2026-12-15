@@ -114,6 +114,7 @@ async def test_search_sends_clipped_windows(hass, hass_ws_client, setup_search):
                 }
             ],
         },
+        legacy=("detections",),
     )
     data.search.post.reset_mock()
     await client.send_json_auto_id(

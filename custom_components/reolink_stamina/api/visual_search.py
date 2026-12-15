@@ -16,7 +16,13 @@ from ..relevance.journal import camera_key
 from ..reolink_registry import async_discover_devices
 from ..search_settings import CONF_CLOUD, CONF_EXTERNAL, search_defaults, search_options
 from ..time_of_day import filter_windows, parse_time_of_day
-from ..visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, recording_windows
+from ..visual_search import (
+    CONF_SEARCH,
+    CONF_TOKEN,
+    CONF_URL,
+    async_detection_spans,
+    recording_windows,
+)
 from .shared import _access
 
 
@@ -57,11 +63,13 @@ async def ws_visual_search(
             msg["id"], {"matches": [], "indexed": 0, "provider": "clip", "eligible": 0}
         )
         return
+    if data.relevance is not None:
+        await async_detection_spans(data.relevance.journal, windows)
     try:
         payload = {"windows": windows, "query": query or msg["query"], "verify": msg["verify"]}
         if msg["verify"] and not data.search.entry.options.get(CONF_CLOUD, False):
             payload["allow_cloud"] = False
-        result = await data.search.post("search", payload)
+        result = await data.search.post("search", payload, legacy=("detections",))
         if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
             raise ValueError
     except (TimeoutError, ClientError, ValueError):

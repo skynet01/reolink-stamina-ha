@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -14,7 +15,11 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.reolink_stamina.cache import DayRecord, day_key
 from custom_components.reolink_stamina.const import DOMAIN
-from custom_components.reolink_stamina.visual_search import valid_endpoint
+from custom_components.reolink_stamina.visual_search import (
+    _Rejected,
+    async_detection_spans,
+    valid_endpoint,
+)
 
 from .conftest import FakeApi, FakeHost
 
@@ -88,6 +93,7 @@ async def test_admin_search_scoped_to_recordings(hass, hass_ws_client, setup_sea
                 }
             ],
         },
+        legacy=("detections",),
     )
     data.search.post.side_effect = TimeoutError
     await client.send_json_auto_id({**COMMAND, "events": [row], "verify": True})
@@ -114,26 +120,115 @@ async def test_watcher_coalesces_overlapping_detections(hass, setup_search):
     setup_search.api.get_snapshot = AsyncMock(return_value=b"jpeg")
     finished = asyncio.Event()
 
-    async def indexed(*args):
-        finished.set()
+    async def indexed(*args, **kwargs):
+        if data.search.post.await_count == 3:
+            finished.set()
 
     data.search.post = AsyncMock(side_effect=indexed)
-    sensor = "binary_sensor.drive"
-    with patch(
-        "custom_components.reolink_stamina.relevance.watcher.async_detection_map",
-        return_value={sensor: (setup_search.camera, "person")},
+    person, car = "binary_sensor.drive_person", "binary_sensor.drive_vehicle"
+    with (
+        patch(
+            "custom_components.reolink_stamina.relevance.watcher.async_detection_map",
+            return_value={
+                person: (setup_search.camera, "person"),
+                car: (setup_search.camera, "vehicle"),
+            },
+        ),
+        patch("custom_components.reolink_stamina.visual_search.SNAPSHOT_OFFSETS", (0, 0.01, 0.02)),
     ):
         data.relevance.watcher.async_start()
-    for state in ("off", "on", "off", "on"):
-        hass.states.async_set(sensor, state)
-    await asyncio.wait_for(finished.wait(), timeout=2)
-    await hass.async_block_till_done()
-    setup_search.api.get_snapshot.assert_awaited_once_with(0, stream="sub")
-    data.search.post.assert_awaited_once()
+        for state in ("off", "on", "off", "on"):
+            hass.states.async_set(person, state)
+        hass.states.async_set(car, "on")
+        await asyncio.wait_for(finished.wait(), timeout=2)
+        await hass.async_block_till_done()
+    # One sequence of three wide-lens stills, however many sensors fired.
+    assert setup_search.api.get_snapshot.await_count == 3
+    for call in setup_search.api.get_snapshot.await_args_list:
+        assert call.args == (0,) and call.kwargs == {"stream": "sub"}
+    assert data.search.post.await_count == 3
     route, payload = data.search.post.call_args.args
     assert route == "index"
+    assert data.search.post.call_args.kwargs == {"legacy": ("kinds",)}
     assert payload["camera"] == setup_search.camera
     assert payload["image"] == "anBlZw=="
+    assert payload["kinds"] == ["person", "vehicle"]
+
+
+async def test_snapshot_limits(hass, setup_search):
+    search = setup_search.data.search
+    started = []
+    search._capture = lambda camera, now: camera
+    search.entry.async_create_background_task = lambda hass, job, name: started.append(job)
+    clock = 1000.0
+    with patch("custom_components.reolink_stamina.visual_search.time.monotonic", lambda: clock):
+        for camera in "abcdefg":
+            search.detection(camera, "person")
+        # Six cameras at once is the limit.
+        assert len(started) == 6
+        search._active.clear()
+        for minute in range(60):
+            clock = 1010.0 + minute * 30
+            search._taken.setdefault("a", deque()).extend([clock] * 3)
+            search.detection("a", "vehicle")
+            search._active.clear()
+        # Sixty stills an hour per camera, so twenty sequences fit and later ones wait.
+        assert started.count("a") == 1 + 19
+        clock += 3600
+        search.detection("a", "vehicle")
+        assert len(started) == 6 + 19 + 1
+
+
+async def test_old_service_fallback(hass, setup_search):
+    search = setup_search.data.search
+    calls = []
+
+    async def fake(route, payload):
+        calls.append(payload)
+        if "kinds" in payload or any("detections" in w for w in payload.get("windows", [])):
+            raise _Rejected
+        return {"indexed": True}
+
+    search._post = fake
+    assert await search.post("index", {"at": 1, "kinds": ["person"]}, legacy=("kinds",)) == {
+        "indexed": True
+    }
+    await search.post("index", {"at": 2, "kinds": ["person"]}, legacy=("kinds",))
+    assert calls == [{"at": 1, "kinds": ["person"]}, {"at": 1}, {"at": 2}]
+    search._legacy = False
+    windows = [{"id": "x", "detections": [[1, 2, "person"]]}]
+    await search.post("search", {"windows": windows}, legacy=("detections",))
+    assert calls[-1] == {"windows": [{"id": "x"}]}
+
+
+async def test_detection_spans_from_journal():
+    def change(at, state, kind="vehicle", entity="binary_sensor.car"):
+        return SimpleNamespace(entity_id=entity, kind=kind, state=state, at=at)
+
+    journal = SimpleNamespace(
+        async_transitions=AsyncMock(
+            return_value=[
+                change(990.5, "on"),
+                change(1030.2, "off"),
+                change(1100.0, "on", "person", "binary_sensor.person"),
+                change(1101.0, "off", "person", "binary_sensor.person"),
+                change(1200.0, "on", "io", "binary_sensor.gate"),
+                change(1300.0, "on", "animal", "binary_sensor.pet"),
+            ]
+        )
+    )
+    windows = [
+        {"id": "one", "camera": "cam", "start": 1000, "end": 1110},
+        {"id": "two", "camera": "cam", "start": 1150, "end": 1250},
+        {"id": "three", "camera": "cam", "start": 1290, "end": 2000},
+    ]
+    await async_detection_spans(journal, windows)
+    journal.async_transitions.assert_awaited_once_with(camera="cam", since=400, until=2001)
+    # A short detection still covers the stills taken up to eight seconds after it started.
+    assert windows[0]["detections"] == [[989, 1031, "vehicle"], [1099, 1109, "person"]]
+    assert "detections" not in windows[1]
+    # A sensor still on is trusted for ten minutes at most.
+    assert windows[2]["detections"] == [[1299, 1901, "animal"]]
 
 
 async def test_new_address_needs_new_token(hass, setup_search):

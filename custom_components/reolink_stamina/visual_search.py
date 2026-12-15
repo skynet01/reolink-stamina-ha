@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from bisect import bisect_left, bisect_right
+from collections import deque
 import datetime as dt
 import ipaddress
 import logging
@@ -19,6 +21,7 @@ from yarl import URL
 
 from .cache import VodCache
 from .const import STREAM_SUB
+from .relevance.journal import Journal
 from .reolink_registry import async_get_host
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,6 +29,24 @@ CONF_SEARCH = "visual_search"
 CONF_URL = "search_url"
 CONF_TOKEN = "search_token"
 LOCAL_URL = "http://local-stamina-search:8099"
+
+# Seconds after the sensor turns on. A single still often misses a car that is still
+# entering the frame, so each detection gets three.
+SNAPSHOT_OFFSETS = (0.0, 2.0, 5.0)
+# Overlapping triggers on one camera join the running sequence instead of starting another.
+COOLDOWN = 5.0
+MAX_ACTIVE = 6
+# Per camera. A busy street camera cannot keep a Raspberry Pi encoding all day.
+HOURLY_SNAPSHOTS = 60
+# How long after a detection turns on its snapshots can still arrive, and the longest span
+# trusted from a sensor that stayed on.
+SPAN_TAIL = 8
+SPAN_LIMIT = 600
+SPANS_PER_WINDOW = 64
+
+
+class _Rejected(ValueError):
+    """The service refused the request, usually because it predates a field we sent."""
 
 
 def valid_endpoint(url: str, token: str) -> bool:
@@ -120,6 +141,47 @@ def recording_windows(
     return windows
 
 
+def _span(on: float, off: float, kind: str) -> tuple[int, int, str]:
+    """Cover the stills taken after the sensor turned on, and no more than SPAN_LIMIT."""
+    last = min(max(off, on + SPAN_TAIL), on + SPAN_LIMIT)
+    return int(on) - 1, int(last) + 1, kind
+
+
+async def async_detection_spans(journal: Journal, windows: list[dict[str, Any]]) -> None:
+    """Attach the journal's detections to each window, so every frame can carry a kind.
+
+    The journal already records every sensor transition, including imported history, so
+    frames indexed before labels existed or from a later trigger on the same event get
+    their kinds without a second record. Spans use the journal's kind names.
+    """
+    cameras: dict[str, list[dict[str, Any]]] = {}
+    for window in windows:
+        cameras.setdefault(window["camera"], []).append(window)
+    for camera, group in cameras.items():
+        since = min(window["start"] for window in group) - SPAN_LIMIT
+        until = max(window["end"] for window in group) + 1
+        opened: dict[str, tuple[float, str]] = {}
+        spans: list[tuple[int, int, str]] = []
+
+        for transition in await journal.async_transitions(camera=camera, since=since, until=until):
+            if transition.kind == "io":
+                continue
+            if transition.state == "on":
+                opened.setdefault(transition.entity_id, (transition.at, transition.kind))
+            elif transition.entity_id in opened:
+                on, kind = opened.pop(transition.entity_id)
+                spans.append(_span(on, transition.at, kind))
+        spans.extend(_span(on, on + SPAN_LIMIT, kind) for on, kind in opened.values())
+        spans.sort()
+        starts = [span[0] for span in spans]
+        for window in group:
+            first = bisect_left(starts, window["start"] - SPAN_LIMIT - 2)
+            last = bisect_right(starts, window["end"])
+            found = [list(span) for span in spans[first:last] if span[1] >= window["start"]]
+            if found:
+                window["detections"] = found[:SPANS_PER_WINDOW]
+
+
 class VisualSearch:
     """Bound snapshot work independently of the recorder and the panel."""
 
@@ -129,39 +191,59 @@ class VisualSearch:
         self.entry = entry
         self._active: set[str] = set()
         self._last: dict[str, float] = {}
+        self._kinds: dict[str, set[str]] = {}
+        self._taken: dict[str, deque[float]] = {}
         self._failed = False
+        self._legacy = False
         self._url = entry.options[CONF_URL].rstrip("/")
         self._token = entry.options[CONF_TOKEN]
 
     @callback
-    def detection(self, camera: str) -> None:
+    def detection(self, camera: str, kind: str) -> None:
         """Coalesce overlapping sensor triggers and drop work under load."""
+        if camera in self._active:
+            # Later snapshots of the running sequence carry this kind too.
+            self._kinds[camera].add(kind)
+            return
         now = time.monotonic()
+        taken = self._taken.setdefault(camera, deque())
+        while taken and now - taken[0] >= 3600:
+            taken.popleft()
         if (
-            camera in self._active
-            or len(self._active) >= 6
-            or now - self._last.get(camera, -10) < 5
+            len(self._active) >= MAX_ACTIVE
+            or now - self._last.get(camera, -COOLDOWN) < COOLDOWN
+            or len(taken) + len(SNAPSHOT_OFFSETS) > HOURLY_SNAPSHOTS
         ):
             return
         self._last[camera] = now
         self._active.add(camera)
+        self._kinds[camera] = {kind}
         self.entry.async_create_background_task(
-            self.hass, self._capture(camera), name="stamina_detection_snapshot"
+            self.hass, self._capture(camera, now), name="stamina_detection_snapshot"
         )
 
-    async def _capture(self, camera: str) -> None:
+    async def _capture(self, camera: str, started: float) -> None:
         try:
             entry_id, channel = camera.rsplit(":", 1)
             api = async_get_host(self.hass, entry_id).api
-            async with asyncio.timeout(8):
-                at = int(time.time())
-                image = await api.get_snapshot(int(channel), stream=STREAM_SUB)
-            if not image or len(image) > 4 * 1024 * 1024:
-                return
-            await self.post(
-                "index",
-                {"camera": camera, "at": at, "image": base64.b64encode(image).decode("ascii")},
-            )
+            for offset in SNAPSHOT_OFFSETS:
+                if (delay := started + offset - time.monotonic()) > 0:
+                    await asyncio.sleep(delay)
+                self._taken[camera].append(time.monotonic())
+                async with asyncio.timeout(8):
+                    at = int(time.time())
+                    # Plain "sub" asks for logical channel 0, the wide lens on TrackMix and
+                    # other dual-lens models. Telephoto needs an explicit telephoto_ stream.
+                    image = await api.get_snapshot(int(channel), stream=STREAM_SUB)
+                if not image or len(image) > 4 * 1024 * 1024:
+                    return
+                frame = {
+                    "camera": camera,
+                    "at": at,
+                    "image": base64.b64encode(image).decode("ascii"),
+                    "kinds": sorted(self._kinds[camera]),
+                }
+                await self.post("index", frame, legacy=("kinds",))
             self._failed = False
         except Exception:
             # Camera and HTTP errors can contain addresses or signed URLs.
@@ -172,8 +254,24 @@ class VisualSearch:
             self._failed = True
         finally:
             self._active.discard(camera)
+            self._kinds.pop(camera, None)
 
-    async def post(self, route: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def post(
+        self, route: str, payload: dict[str, Any], legacy: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
+        """Send a request, dropping `legacy` fields for a service that predates them."""
+        if self._legacy:
+            return await self._post(route, _without(payload, legacy))
+        try:
+            return await self._post(route, payload)
+        except _Rejected:
+            if not legacy:
+                raise
+        result = await self._post(route, _without(payload, legacy))
+        self._legacy = True
+        return result
+
+    async def _post(self, route: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Send a request without ever forwarding the credential on redirects."""
         async with async_get_clientsession(self.hass).post(
             f"{self._url}/{route}",
@@ -182,6 +280,19 @@ class VisualSearch:
             allow_redirects=False,
             timeout=ClientTimeout(total=135 if payload.get("verify") else 20, connect=5),
         ) as response:
+            if response.status == 400:
+                raise _Rejected("Visual search service rejected the request")
             if response.status != 200:
                 raise ValueError("Visual search service unavailable")
             return await response.json()
+
+
+def _without(payload: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    """Strip new fields, including from each search window."""
+    result = {key: value for key, value in payload.items() if key not in fields}
+    if "windows" in result:
+        result["windows"] = [
+            {key: value for key, value in window.items() if key not in fields}
+            for window in result["windows"]
+        ]
+    return result
