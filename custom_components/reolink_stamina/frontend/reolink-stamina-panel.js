@@ -218,6 +218,10 @@ reolink-recording-timeline {
   pointer-events: none;
 }
 .gutter::before { top: 0; bottom: 0; width: 1px; transform: translateX(-50%); background: var(--rv-line); }
+.timeline-grip[dragging] { z-index:5; will-change:transform; }
+.timeline-grip[dragging]::before {
+  width:2px; background:var(--rv-accent); box-shadow:0 0 0 1px var(--rv-surface);
+}
 .gutter::after {
   top: 50%;
   /* Centred by transform rather than by a margin, so growing on hover grows both ways and
@@ -651,9 +655,9 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._applyPlayerWidth();
   }
 
-  _setTimelineWidth(width, { remember = true } = {}) {
+  _setTimelineWidth(width) {
     this._timelineWidth = width === null ? null : dockWidth(width, this._panelWidth);
-    if (remember) savePlayerWidth(this._timelineWidth, TIMELINE_KEY);
+    savePlayerWidth(this._timelineWidth, TIMELINE_KEY);
     this._syncTimeline();
     this._applyPlayerWidth();
   }
@@ -678,22 +682,38 @@ class ReolinkStaminaPanel extends HTMLElement {
     grip.toggleAttribute("dragging", true);
     this.toggleAttribute("resizing", true);
 
+    // Preview the edge on its own layer. Changing either pane's width during
+    // the drag makes the timeline, list and player all reflow on every move.
+    let frame = null;
+    let preview = startWidth;
     const move = (moved) => {
       if (moved.pointerId !== event.pointerId) return;
       const delta = moved.clientX - startX;
-      if (timeline) this._setTimelineWidth(startWidth + delta, { remember: false });
-      else this._setPlayerWidth(startWidth - delta, { remember: false });
+      if (!timeline) return this._setPlayerWidth(startWidth - delta, { remember: false });
+      preview = dockWidth(startWidth + delta, this._panelWidth);
+      frame ??= requestAnimationFrame(() => {
+        frame = null;
+        grip.style.transform = `translate3d(${preview - startWidth}px,0,0)`;
+      });
     };
     const done = (end) => {
       if (end.pointerId !== event.pointerId) return;
       grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", done);
+      grip.removeEventListener("pointercancel", done);
       grip.removeEventListener("lostpointercapture", done);
       grip.removeAttribute("dragging");
       this.removeAttribute("resizing");
-      if (timeline) savePlayerWidth(this._timelineWidth, TIMELINE_KEY);
-      else savePlayerWidth(this._playerWidth);
+      if (!timeline) return savePlayerWidth(this._playerWidth);
+      cancelAnimationFrame(frame);
+      grip.style.removeProperty("transform");
+      if (end.type === "pointerup" && end.clientX !== startX) {
+        this._setTimelineWidth(startWidth + end.clientX - startX);
+      }
     };
     grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", done);
+    grip.addEventListener("pointercancel", done);
     grip.addEventListener("lostpointercapture", done);
   }
 
