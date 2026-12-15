@@ -116,7 +116,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .ruler.multi .tick::before { display:none; }
 .ruler.multi .tick span { z-index:4; padding:2px 4px; font-size:10px; border-radius:4px;
   background:var(--rv-surface); color:var(--rv-text); box-shadow:0 0 0 1px var(--rv-line); }
-.camera-tip { position:absolute; z-index:3; pointer-events:none; width:max-content;
+.camera-tip { position:absolute; top:0; left:0; z-index:3; pointer-events:none; width:max-content;
   max-width:calc(100% - 10px); box-sizing:border-box; overflow-wrap:anywhere;
   padding:4px 7px; border-radius:var(--rv-radius-sm); border:1px solid var(--rv-line);
   background:var(--rv-surface-raised); color:var(--rv-text); box-shadow:var(--rv-shadow);
@@ -616,9 +616,7 @@ class RecordingTimeline extends HTMLElement {
       const y = e.clientY - box.top;
       this._pointerOffset = y - box.height / 2;
       this._pointerTime();
-      this._tip.style.left = "5px";
-      this._tip.style.top = (y > 60 ? y - 10 : y + 10) + "px";
-      this._tip.style.transform = y > 60 ? "translateY(-100%)" : "";
+      this._placeTip(rail, y, box.width);
     }
     if (this._hoverKey !== key) this._cancelHover();
     if (key) {
@@ -631,6 +629,23 @@ class RecordingTimeline extends HTMLElement {
         if (this._tags.get(key)?.node.matches(":hover")) this._showPop(key, false);
       }, 350);
     } else if (!this._pinned && this._popKey) this._closeSoon();
+  }
+
+  /**
+   * Over the hovered lane: centred on its line, just above the pointer, held inside the track
+   * so it never clips at the right edge or the top. Below the pointer only when there is no
+   * room above it.
+   */
+  _placeTip(rail, y, width) {
+    const lane = this._lanes.find((item) => item.rail === rail);
+    const tip = this._tip;
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    const center = lane ? lane.x : width / 2;
+    const left = Math.max(4, Math.min(width - w - 4, center - w / 2));
+    const above = y - 10 - h;
+    const top = above >= 4 ? above : Math.min(this._track.clientHeight - h - 4, y + 14);
+    tip.style.transform = `translate3d(${Math.round(left)}px,${Math.round(top)}px,0)`;
   }
 
   _cancelHover() {
