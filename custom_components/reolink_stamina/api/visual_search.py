@@ -42,6 +42,7 @@ from .shared import TARGET_SCHEMA, _access
         vol.Required("query"): vol.All(str, vol.Strip, vol.Length(min=1, max=240)),
         vol.Required("events"): vol.All([vol.All(str, vol.Length(max=256))], vol.Length(max=2000)),
         vol.Optional("verify", default=False): bool,
+        vol.Optional("allow_cloud", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -77,8 +78,10 @@ async def ws_visual_search(
         await async_detection_spans(data.relevance.journal, windows)
     try:
         payload = {"windows": windows, "query": query or msg["query"], "verify": msg["verify"]}
-        if msg["verify"] and not data.search.entry.options.get(CONF_CLOUD, False):
-            payload["allow_cloud"] = False
+        if msg["verify"]:
+            payload["allow_cloud"] = msg["allow_cloud"] and data.search.entry.options.get(
+                CONF_CLOUD, False
+            )
         result = await data.search.post("search", payload, legacy=("detections",))
         if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
             raise ValueError

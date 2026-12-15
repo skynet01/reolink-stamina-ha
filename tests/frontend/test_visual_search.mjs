@@ -18,9 +18,12 @@ store.buckets.set("one", { events: [
 const rows = searchScope(store);
 assert.deepEqual([...rows.keys()], ["drive", "gate"]);
 assert.deepEqual(await api.visualSearch("white pickup", [...rows.keys()]), {
-  type: "reolink_stamina/visual_search", events: ["drive", "gate"], query: "white pickup", verify: false,
+  type: "reolink_stamina/visual_search", events: ["drive", "gate"], query: "white pickup", verify: false, allow_cloud: false,
 });
 assert.equal((await api.visualSearch("white pickup", ["gate"], true)).verify, true);
+assert.equal((await api.visualSearch("cat", ["gate"], true)).allow_cloud, false);
+assert.equal((await api.visualSearch("cat", ["gate"], false, true)).allow_cloud, false);
+assert.equal((await api.visualSearch("cat", ["gate"], true, true)).allow_cloud, true);
 
 const at = Date.parse("2026-12-14T20:00:00Z") / 1000;
 const results = rankedMatches(rows, [

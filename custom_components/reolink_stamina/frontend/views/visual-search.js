@@ -87,7 +87,8 @@ class VisualSearch extends HTMLElement {
     if (!store.options.visual_search) return;
     if (!this._dialog) this._build();
     this._store = store;
-    const cloud = store.options.search_cloudflare;
+    // A different tab can change the setting while this dialog is open.
+    const cloud = this._cloud = Boolean(store.options.search_cloudflare);
     this.shadowRoot.getElementById("verify-label").textContent = cloud
       ? "Double-check with Cloudflare" : "Double-check with the local vision model";
     this.shadowRoot.getElementById("privacy").textContent = cloud
@@ -141,7 +142,9 @@ class VisualSearch extends HTMLElement {
     this._submit.disabled = true;
     this._status.textContent = verify ? "Searching and checking the top matches..." : "Searching locally...";
     try {
-      const response = await this._store.api.visualSearch(this._query.value.trim(), [...this._rows.keys()], verify);
+      const response = await this._store.api.visualSearch(
+        this._query.value.trim(), [...this._rows.keys()], verify, this._cloud
+      );
       this.refresh();
       if (this._pending !== pending) return;
       const hits = rankedMatches(this._rows, response.matches);

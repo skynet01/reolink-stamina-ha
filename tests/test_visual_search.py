@@ -101,6 +101,13 @@ async def test_admin_search_scoped_to_recordings(hass, hass_ws_client, setup_sea
     assert (await client.receive_json())["error"]["code"] == "search_unavailable"
     assert data.search.post.call_args.args[1]["verify"] is True
     assert data.search.post.call_args.args[1]["allow_cloud"] is False
+    for enabled, consent in ((True, False), (False, True), (True, True)):
+        data.search.entry = SimpleNamespace(options={**OPTIONS, "search_cloudflare": enabled})
+        await client.send_json_auto_id(
+            {**COMMAND, "events": [row], "verify": True, "allow_cloud": consent}
+        )
+        assert (await client.receive_json())["error"]["code"] == "search_unavailable"
+        assert data.search.post.call_args.args[1]["allow_cloud"] is (enabled and consent)
 
 
 async def test_non_admin_cannot_request_external_checks(

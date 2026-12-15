@@ -68,7 +68,7 @@ class _Search(_Payload):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
     windows: list[_Window] = Field(max_length=5000)
     verify: bool = False
-    allow_cloud: bool = True
+    allow_cloud: bool = False
 
 
 class _Group(_Payload):

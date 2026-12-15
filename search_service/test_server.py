@@ -151,9 +151,17 @@ class SearchTest(TestCase):
         self.assertEqual(self.vision.describe.call_count, 10)
         self.assertEqual(sum(m["provider"] == "clip" for m in result["matches"]), 5)
         for call in self.vision.describe.call_args_list:
+            self.assertIs(call.args[2], False)
             with Image.open(BytesIO(call.args[1])) as image:
                 self.assertEqual(image.size, (320, 240))
                 self.assertNotIn("exif", image.info)
+        self.vision.describe.side_effect = None
+        self.vision.describe.return_value = ("yes", "cloudflare")
+        self.client.post(
+            "/search",
+            json={"query": "red", "windows": windows[:1], "verify": True, "allow_cloud": True},
+        )
+        self.assertIs(self.vision.describe.call_args.args[2], True)
 
     def test_checked_ranking(self):
         """A yes from either model confirms a frame and a no rules it out."""

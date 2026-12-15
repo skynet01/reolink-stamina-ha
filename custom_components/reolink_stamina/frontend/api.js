@@ -12,8 +12,10 @@ export class StaminaApi {
     return this.hass.callWS({ type: `${DOMAIN}/devices` });
   }
 
-  async visualSearch(query, events, verify = false) {
-    return this.hass.callWS({ type: `${DOMAIN}/visual_search`, query, events, verify });
+  async visualSearch(query, events, verify = false, cloud = false) {
+    return this.hass.callWS({
+      type: `${DOMAIN}/visual_search`, query, events, verify, allow_cloud: verify && cloud,
+    });
   }
 
   /**
