@@ -210,3 +210,41 @@ await first;
 assert.equal(video.src, "last");
 assert.equal(source.displayTime, 120);
 source.destroy();
+
+// A native MP4 starts at the parent file. Two seeks can even return the same URL.
+const media = Object.assign(new EventTarget(), { ...video, currentTime: 0 });
+const native = new PlaybackSource({ video: media, overlay: { show() {} } });
+native.api = { streamUrl: async ({ seek }) => ({ mime: "video/mp4", url: "file", file_seek: 300 + seek }) };
+native.reset({ event: row, stream: "sub" });
+await native.open({ seek: 12 });
+await native.open({ seek: 48 });
+assert.equal(native.displayTime, 48);
+media.dispatchEvent(new Event("loadedmetadata"));
+assert.equal(media.currentTime, 348);
+assert.equal(native.displayTime, 48);
+await native.open({ seek: 90 });
+native.destroy();
+media.dispatchEvent(new Event("loadedmetadata"));
+assert.equal(media.currentTime, 348, "a detached source no longer seeks the element");
+
+// History may return after the user scrubs or leaves the panel.
+globalThis.Element = globalThis.HTMLElement = class {};
+globalThis.document = { removeEventListener() {} };
+globalThis.customElements = { get: () => true };
+const { EventPlayer } = await import("../../custom_components/reolink_stamina/frontend/views/player.js");
+for (const action of ["scrub", "disconnect"]) {
+  const seeks = [];
+  const history = Promise.resolve({ detections: [] });
+  const player = Object.assign(Object.create(EventPlayer.prototype), {
+    _built: true, _zoom: { reset() {}, detach() {} }, _scrub: { reset() {} },
+    _current: {}, _total: {}, _preferredStream: () => "sub", _renderChrome() {},
+    removeEventListener() {}, _exitFullscreen() {}, _overlay: { show() {} },
+    _api: { detections: () => history },
+    _source: { reset() {}, destroy() {}, open: ({ seek }) => seeks.push(seek) },
+  });
+  player.setEvent({ ...row, duration: 300 });
+  if (action === "scrub") player._seekToRatio(0.5);
+  else player.disconnectedCallback();
+  await history;
+  assert.deepEqual(seeks, action === "scrub" ? [150] : []);
+}

@@ -128,6 +128,7 @@ export class PlaybackSource {
 
   /** Seconds into the recording currently shown, across a time-shifted stream. */
   get displayTime() {
+    if (this._metadata) return this._metadata.seek;
     return this._timeOffset + (this._video.currentTime || 0);
   }
 
@@ -139,7 +140,9 @@ export class PlaybackSource {
    * `keepRoute` is for a caller that wants the current route reloaded as it stands.
    */
   reset({ event, stream, keepRoute = false }) {
-    this._request = null;
+    // The next event can wait on detection history. Stop reporting the previous video's
+    // time against it while that request is outstanding.
+    this.destroy();
     this._event = event;
     this._stream = stream;
     this._codecFailure = false;
@@ -241,20 +244,20 @@ export class PlaybackSource {
     if (this._request !== request) return; // switched away while opening
 
     if (source.mime === "video/mp4") {
-      this.destroy();
       this._begin(ROUTE_STREAM, 0);
       // Native MP4 time starts at the file, which can span several timeline rows.
       this._timeOffset = Math.min(0, Math.floor(seek) - (Number(source.file_seek) || 0));
       this._video.src = source.url;
       const startAt = Math.max(0, Number(source.file_seek) || 0);
       if (startAt) {
-        this._video.addEventListener(
-          "loadedmetadata",
-          () => {
-            if (this._video.getAttribute("src") === source.url) this._video.currentTime = startAt;
-          },
-          { once: true }
-        );
+        // Until metadata arrives, the element reports file time zero, possibly hours
+        // before this row. Keep the requested position through that first timeupdate.
+        const ready = () => {
+          this._video.currentTime = startAt;
+          this._metadata = null;
+        };
+        this._metadata = { ready, seek: Math.floor(seek) };
+        this._video.addEventListener("loadedmetadata", ready, { once: true });
       }
       this._video.load();
       this._armDecodeProbe();
@@ -276,7 +279,6 @@ export class PlaybackSource {
     }
 
     try {
-      this.destroy();
       this._begin(ROUTE_STREAM, seek);
       const player = demuxer.createPlayer(
         { type: "flv", isLive: true, url: source.url },
@@ -284,8 +286,8 @@ export class PlaybackSource {
       );
       this._player = player;
       player.attachMediaElement(this._video);
-      player.on(demuxer.Events.ERROR, () => this.handleError());
-      player.on(demuxer.Events.MEDIA_INFO, (info) => this.handleMediaInfo(info));
+      player.on(demuxer.Events.ERROR, () => this._player === player && this.handleError());
+      player.on(demuxer.Events.MEDIA_INFO, (info) => this._player === player && this.handleMediaInfo(info));
       player.load();
       this._armDecodeProbe();
       this._attemptPlay(player.play());
@@ -339,7 +341,10 @@ export class PlaybackSource {
   _attemptPlay(attempt) {
     if (attempt?.catch) {
       // Autoplay blocked: offer an explicit play button instead of failing.
-      attempt.catch(() => this._overlay.show(null, "", { play: true }));
+      const request = this._request;
+      attempt.catch(() => {
+        if (request === this._request) this._overlay.show(null, "", { play: true });
+      });
     }
   }
 
@@ -557,6 +562,10 @@ export class PlaybackSource {
    */
   destroy() {
     this._request = null;
+    if (this._metadata) {
+      this._video.removeEventListener("loadedmetadata", this._metadata.ready);
+      this._metadata = null;
+    }
     this._clearDecodeProbe();
 
     const player = this._player;

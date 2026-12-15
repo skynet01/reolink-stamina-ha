@@ -258,6 +258,7 @@ export class EventPlayer extends HTMLElement {
   }
 
   connectedCallback() {
+    this._zoom?.attach();
     document.addEventListener("click", this._onDocClick);
     // Both names, because the event is prefixed on the same Safari versions the API is.
     document.addEventListener("fullscreenchange", this._onFullscreenChange);
@@ -274,6 +275,8 @@ export class EventPlayer extends HTMLElement {
     this._zoom?.detach();
     this._exitFullscreen();
     // Whatever the server was converting for us stops when we let go of the URL.
+    this._opening = null;
+    this._event = null;
     this._source?.destroy();
   }
 
@@ -485,6 +488,7 @@ export class EventPlayer extends HTMLElement {
    */
   _switchStream(stream, { announce = "Switching resolution…", byUser = true } = {}) {
     if (!stream || stream === this._stream) return;
+    this._opening = null;
     const position = this._source.displayTime;
     this._chosenStream = stream;
     this._streamChosenByUser = byUser;
@@ -988,6 +992,7 @@ export class EventPlayer extends HTMLElement {
   _seekToRatio(ratio) {
     const duration = this._duration();
     if (duration <= 0) return;
+    this._opening = null;
     // The bar spans the clip, so a ratio along it lands at an offset into the recording.
     const { start: clipStart } = this._clipBounds();
     const target = clipStart + Math.max(0, Math.min(duration - 1, ratio * duration));
