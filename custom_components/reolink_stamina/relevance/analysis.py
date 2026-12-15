@@ -19,6 +19,7 @@ import time
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_change
+from homeassistant.util import dt as dt_util
 
 from ..const import (
     DEFAULT_RELEVANCE_SCOPE,
@@ -28,7 +29,7 @@ from ..const import (
 from .events import Event, derive
 from .journal import Journal, Transition
 from .rates import Model, build, preceded
-from .score import Score, calibrate, ready, score
+from .score import Score, calibrate, ready, routine, score
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -148,6 +149,16 @@ class Analysis:
         model = build(events, now=time.time(), scope=self._scope)
         calibrate(model, events, floor=self._floor)
         return events, model
+
+    @callback
+    def routine(self, camera: str, kind: str) -> bool | None:
+        """Whether a detection starting now is everyday here, or None if it cannot say yet.
+
+        A lookup against the model as last built, never a rebuild, so it is safe to call on
+        the event loop the moment a sensor turns on. See `score.routine`.
+        """
+        now = dt_util.now()
+        return routine(self._model, camera, kind, now.hour * 60 + now.minute)
 
     def state(self, camera: str) -> str:
         """Return what the panel should say about this camera.

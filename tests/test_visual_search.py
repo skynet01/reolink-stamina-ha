@@ -331,3 +331,80 @@ async def test_pair_starts_installed_app_once():
         assert await search_options(hass, saved, fields) == saved
     app.async_start_addon.assert_awaited_once()
     app.async_restart_addon.assert_not_called()
+
+
+class _Normality:
+    """Answer the routine lookup from a table, counting how often it is asked."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.asked = 0
+
+    def routine(self, camera, kind):
+        self.asked += 1
+        answer = self.answers[kind]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+async def _stills(hass, setup_search, answers, kinds, *, between=None):
+    """Fire `kinds` on one camera and return how many stills the sequence took."""
+    data = setup_search.data
+    data.search.normality = _Normality(answers)
+    setup_search.api.get_snapshot = AsyncMock(return_value=b"jpeg")
+    data.search.post = AsyncMock(return_value={"indexed": True})
+    with patch("custom_components.reolink_stamina.visual_search.SNAPSHOT_OFFSETS", (0, 0.05, 0.1)):
+        data.search.detection(setup_search.camera, kinds[0])
+        for kind in kinds[1:]:
+            await asyncio.sleep(between or 0)
+            data.search.detection(setup_search.camera, kind)
+        for _ in range(100):
+            if setup_search.camera not in data.search._active:
+                break
+            await asyncio.sleep(0.02)
+    assert setup_search.camera not in data.search._full
+    return setup_search.api.get_snapshot.await_count
+
+
+async def test_routine_detection_takes_one_still(hass, setup_search):
+    assert await _stills(hass, setup_search, {"person": True}, ["person"]) == 1
+    assert len(setup_search.data.search._taken[setup_search.camera]) == 1
+
+
+@pytest.mark.parametrize("answer", [False, None, RuntimeError("model gone")])
+async def test_unusual_or_unknown_detection_takes_three(hass, setup_search, answer):
+    assert await _stills(hass, setup_search, {"person": answer}, ["person"]) == 3
+
+
+async def test_unusual_kind_upgrades_a_routine_sequence(hass, setup_search):
+    answers = {"person": True, "vehicle": False}
+    assert await _stills(hass, setup_search, answers, ["person", "vehicle"], between=0.02) == 3
+    payload = setup_search.data.search.post.call_args.args[1]
+    assert payload["kinds"] == ["person", "vehicle"]
+
+
+async def test_routine_detection_fits_more_sequences_in_the_hourly_cap(hass, setup_search):
+    search = setup_search.data.search
+    search.normality = _Normality({"person": True})
+    started = []
+    search.entry.async_create_background_task = lambda hass, job, name: started.append(job)
+    search._capture = lambda camera, now: camera
+    clock = 1000.0
+    with patch("custom_components.reolink_stamina.visual_search.time.monotonic", lambda: clock):
+        for minute in range(70):
+            clock = 1000.0 + minute * 30
+            search.detection("a", "person")
+            if started and started[-1] == "a" and len(started) > len(search._taken.get("a", ())):
+                search._taken["a"].append(clock)
+            search._active.clear()
+    # One still per routine sequence: sixty of them fit where three-still sequences fit 20.
+    assert started.count("a") == 60
+
+
+def test_analysis_routine_is_a_lookup(hass):
+    from custom_components.reolink_stamina.relevance.analysis import Analysis
+
+    analysis = Analysis(hass, journal=None)
+    # An empty model, as before the first rebuild: unknown, so every still is taken.
+    assert analysis.routine("entry:0", "person") is None

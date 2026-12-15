@@ -10,7 +10,7 @@ import datetime as dt
 import ipaddress
 import logging
 import time
-from typing import Any
+from typing import Any, Protocol
 
 from aiohttp import ClientTimeout
 from homeassistant.config_entries import ConfigEntry
@@ -31,8 +31,10 @@ CONF_TOKEN = "search_token"
 LOCAL_URL = "http://local-stamina-search:8099"
 
 # Seconds after the sensor turns on. A single still often misses a car that is still
-# entering the frame, so each detection gets three.
+# entering the frame, so a detection gets three unless it is routine (see `_budget`).
 SNAPSHOT_OFFSETS = (0.0, 2.0, 5.0)
+# Stills for a routine detection: the first one only.
+ROUTINE_SNAPSHOTS = 1
 # Overlapping triggers on one camera join the running sequence instead of starting another.
 COOLDOWN = 5.0
 MAX_ACTIVE = 6
@@ -43,6 +45,13 @@ HOURLY_SNAPSHOTS = 60
 SPAN_TAIL = 8
 SPAN_LIMIT = 600
 SPANS_PER_WINDOW = 64
+
+
+class _Normality(Protocol):
+    """What visual search asks of "Learning what is normal": one cheap lookup."""
+
+    def routine(self, camera: str, kind: str) -> bool | None:
+        """Return True for an everyday detection, False for an unusual one, None if unsure."""
 
 
 class _Rejected(ValueError):
@@ -185,13 +194,18 @@ async def async_detection_spans(journal: Journal, windows: list[dict[str, Any]])
 class VisualSearch:
     """Bound snapshot work independently of the recorder and the panel."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, normality: _Normality | None = None
+    ) -> None:
         """Keep the service token out of panel options and diagnostics."""
         self.hass = hass
         self.entry = entry
+        self.normality = normality
         self._active: set[str] = set()
         self._last: dict[str, float] = {}
         self._kinds: dict[str, set[str]] = {}
+        # Cameras whose running sequence has earned every still in SNAPSHOT_OFFSETS.
+        self._full: set[str] = set()
         self._taken: dict[str, deque[float]] = {}
         self._failed = False
         self._legacy = False
@@ -199,25 +213,54 @@ class VisualSearch:
         self._token = entry.options[CONF_TOKEN]
 
     @callback
+    def _budget(self, camera: str, kind: str) -> int:
+        """Return how many stills this detection is worth.
+
+        The rule: a detection the relevance model calls routine for this camera, kind and
+        time of day (kind and clock surprisal together no rarer than chance, see
+        `relevance.score.routine`) gets one still. Anything unusual gets all three, because
+        that is when a car still entering the frame is worth catching. While the model cannot
+        say (a camera with under SCORE_MIN_DAYS and SCORE_MIN_EVENTS behind it, or learning
+        not running) every detection gets all three, as before.
+
+        Called on the event loop as the sensor turns on, so it is a lookup in last night's
+        model and nothing more. A failed lookup falls back to three stills.
+        """
+        if self.normality is None:
+            return len(SNAPSHOT_OFFSETS)
+        try:
+            everyday = self.normality.routine(camera, kind)
+        except Exception:  # a lookup must never cost the snapshot
+            _LOGGER.debug("Normality lookup failed, taking every still", exc_info=True)
+            everyday = None
+        return ROUTINE_SNAPSHOTS if everyday is True else len(SNAPSHOT_OFFSETS)
+
+    @callback
     def detection(self, camera: str, kind: str) -> None:
         """Coalesce overlapping sensor triggers and drop work under load."""
         if camera in self._active:
-            # Later snapshots of the running sequence carry this kind too.
+            # Later snapshots of the running sequence carry this kind too, and an unusual
+            # kind joining a routine sequence earns it the remaining stills.
             self._kinds[camera].add(kind)
+            if camera not in self._full and self._budget(camera, kind) > ROUTINE_SNAPSHOTS:
+                self._full.add(camera)
             return
         now = time.monotonic()
         taken = self._taken.setdefault(camera, deque())
         while taken and now - taken[0] >= 3600:
             taken.popleft()
+        budget = self._budget(camera, kind)
         if (
             len(self._active) >= MAX_ACTIVE
             or now - self._last.get(camera, -COOLDOWN) < COOLDOWN
-            or len(taken) + len(SNAPSHOT_OFFSETS) > HOURLY_SNAPSHOTS
+            or len(taken) + budget > HOURLY_SNAPSHOTS
         ):
             return
         self._last[camera] = now
         self._active.add(camera)
         self._kinds[camera] = {kind}
+        if budget > ROUTINE_SNAPSHOTS:
+            self._full.add(camera)
         self.entry.async_create_background_task(
             self.hass, self._capture(camera, now), name="stamina_detection_snapshot"
         )
@@ -226,10 +269,20 @@ class VisualSearch:
         try:
             entry_id, channel = camera.rsplit(":", 1)
             api = async_get_host(self.hass, entry_id).api
-            for offset in SNAPSHOT_OFFSETS:
+            for number, offset in enumerate(SNAPSHOT_OFFSETS):
                 if (delay := started + offset - time.monotonic()) > 0:
                     await asyncio.sleep(delay)
-                self._taken[camera].append(time.monotonic())
+                # A routine sequence still waits out its offsets, so an unusual kind that
+                # fires meanwhile joins it and gets the later stills instead of a new one.
+                if number >= ROUTINE_SNAPSHOTS and camera not in self._full:
+                    continue
+                taken = self._taken[camera]
+                while taken and time.monotonic() - taken[0] >= 3600:
+                    taken.popleft()
+                # An upgraded sequence was admitted for one still, so recheck the cap.
+                if len(taken) >= HOURLY_SNAPSHOTS:
+                    return
+                taken.append(time.monotonic())
                 async with asyncio.timeout(8):
                     at = int(time.time())
                     # Plain "sub" asks for logical channel 0, the wide lens on TrackMix and
@@ -254,6 +307,7 @@ class VisualSearch:
             self._failed = True
         finally:
             self._active.discard(camera)
+            self._full.discard(camera)
             self._kinds.pop(camera, None)
 
     async def post(

@@ -227,7 +227,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.options.get(CONF_SEARCH) and valid_endpoint(
         entry.options.get(CONF_URL, ""), entry.options.get(CONF_TOKEN, "")
     ):
-        data.search = VisualSearch(hass, entry)
+        data.search = VisualSearch(hass, entry, normality=data.relevance.analysis)
         data.relevance.watcher.on_detection = data.search.detection
 
     # Whatever an earlier run left behind in the temporary directory. A conversion that was
