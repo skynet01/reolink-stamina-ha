@@ -214,7 +214,7 @@ class SearchSettings extends HTMLElement {
     const fields = Object.fromEntries(Object.entries(this._inputs).map(([key,input])=>[key,input.checked]));
     if (!this._fields.hidden) {
       fields.search_url = this._url.value;
-      fields.search_token = this._token.value;
+      fields.token = this._token.value;
     }
     this._save.disabled = true;
     try {

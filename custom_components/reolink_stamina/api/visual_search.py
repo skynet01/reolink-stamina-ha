@@ -100,6 +100,8 @@ async def ws_visual_search(
             vol.Optional(CONF_NOVELTY): bool,
             vol.Optional(CONF_URL): vol.All(str, vol.Length(max=1024)),
             vol.Optional(CONF_TOKEN): vol.All(str, vol.Length(max=256)),
+            # HA redacts "token" in websocket error logs. Keep the old key for cached panels.
+            vol.Optional("token"): vol.All(str, vol.Length(max=256)),
         },
     }
 )
@@ -115,7 +117,10 @@ async def ws_search_settings(
     (entry,) = hass.config_entries.async_entries(DOMAIN)
     if "settings" in msg:
         try:
-            values = await search_options(hass, entry.options, msg["settings"])
+            fields = dict(msg["settings"])
+            if "token" in fields:
+                fields[CONF_TOKEN] = fields.pop("token")
+            values = await search_options(hass, entry.options, fields)
         except ValueError as err:
             connection.send_error(msg["id"], str(err), "Check your search settings")
             return

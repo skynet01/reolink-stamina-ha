@@ -27,7 +27,7 @@ from .conftest import FakeApi, FakeHost
 TOKEN = "a" * 48
 OPTIONS = {
     "visual_search": True,
-    "search_url": "http://192.168.1.2:8099",
+    "search_url": "https://search.example.org",
     "search_token": TOKEN,
     "require_admin": False,
 }
@@ -262,6 +262,7 @@ async def test_new_address_needs_new_token(hass, setup_search):
 
 async def test_endpoint_validation():
     assert valid_endpoint(OPTIONS["search_url"], TOKEN)
+    assert valid_endpoint("http://[::1]:8099", TOKEN)
     assert valid_endpoint("https://search.local", TOKEN)
     assert not valid_endpoint("http://example.org", TOKEN)
     assert not valid_endpoint("https://example.org", "short")
@@ -342,6 +343,43 @@ async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_searc
     assert saved["search_url"] == "http://local-stamina-search:8099"
     assert saved["search_token"] == "b" * 64
     assert saved["require_admin"] is False
+
+
+async def test_settings_rotation_and_options_round_trip(hass, hass_ws_client, setup_search):
+    client = await hass_ws_client(hass)
+    entry = setup_search.entry
+    settings = {
+        "visual_search": True,
+        "search_external": True,
+        "search_cloudflare": False,
+        "search_novelty": True,
+    }
+    rotated = "r" * 48
+    cmd = {"type": f"{DOMAIN}/search_settings"}
+    fields = {**settings, "search_url": OPTIONS["search_url"], "token": rotated}
+    await client.send_json_auto_id({**cmd, "settings": fields})
+    reply = await client.receive_json()
+    assert reply["success"] and rotated not in str(reply)
+    await hass.async_block_till_done()
+    assert entry.options["search_token"] == rotated
+    flow = hass.config_entries.options
+    step = await flow.async_init(entry.entry_id)
+    flow_id = step["flow_id"]
+    step = await flow.async_configure(
+        flow_id, {**settings, "hide_timer": True, "require_admin": False, "verify_tls": False}
+    )
+    assert step["step_id"] == "external" and rotated not in str(step["data_schema"])
+    step = await flow.async_configure(flow_id, {"search_url": OPTIONS["search_url"]})
+    for page in ("player", "signals", "marking"):
+        assert step["step_id"] == page
+        step = await flow.async_configure(flow_id, {})
+    await hass.async_block_till_done()
+    assert entry.options["search_token"] == rotated and entry.options["search_novelty"]
+    await client.send_json_auto_id({**cmd, "settings": {**settings, "visual_search": False}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    assert "search_token" not in entry.options and "search_url" not in entry.options
+    assert not entry.options["search_novelty"]
 
 
 async def test_local_config_no_address(hass, setup_search):
