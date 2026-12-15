@@ -191,6 +191,56 @@ async def async_detection_spans(journal: Journal, windows: list[dict[str, Any]])
                 window["detections"] = found[:SPANS_PER_WINDOW]
 
 
+# How far back the learned sheet looks for example stills. The service keeps seven days by
+# default; anything older than its retention simply has no frame.
+EXAMPLE_DAYS = 8
+EXAMPLE_SPANS = 400
+
+
+def _in_band(hour: int, band: tuple[int, int]) -> bool:
+    """Whether a local hour falls in [start, end), where a band may wrap past midnight."""
+    start, end = band
+    return start <= hour < end if start < end else hour >= start or hour < end
+
+
+async def async_example_spans(
+    journal: Journal,
+    cameras: list[str],
+    kind: str,
+    bands: list[tuple[int, int]],
+    zone: dt.tzinfo,
+    now: float,
+) -> list[list[list[Any]]]:
+    """Return, per band, the journal's detections of `kind` on these cameras that began in it.
+
+    The journal is what the relevance model counted, so the stills shown for a learned
+    pattern are of the very detections that taught it. Hours are local, like the learned
+    clock chart. Newest first and capped, so a busy camera still sends a small request.
+    """
+    found: list[list[list[Any]]] = [[] for _ in bands]
+    since = now - EXAMPLE_DAYS * 86400
+    for camera in cameras:
+        opened: dict[str, float] = {}
+        spans: list[tuple[float, float]] = []
+        for transition in await journal.async_transitions(camera=camera, since=since, until=now):
+            if transition.kind != kind:
+                continue
+            if transition.state == "on":
+                opened.setdefault(transition.entity_id, transition.at)
+            elif transition.entity_id in opened:
+                spans.append((opened.pop(transition.entity_id), transition.at))
+        spans.extend((on, on + SPAN_LIMIT) for on in opened.values())
+        for on, off in spans:
+            hour = dt.datetime.fromtimestamp(on, zone).hour
+            first, last, _ = _span(on, off, kind)
+            for index, band in enumerate(bands):
+                if _in_band(hour, band):
+                    found[index].append([camera, first, last])
+    return [
+        sorted(spans, key=lambda span: span[1], reverse=True)[:EXAMPLE_SPANS] for spans in found
+    ]
+
+
 class VisualSearch:
     """Bound snapshot work independently of the recorder and the panel."""
 

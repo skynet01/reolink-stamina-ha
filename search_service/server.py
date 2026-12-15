@@ -1,7 +1,7 @@
 """Serve a bounded local frame index, separate from Home Assistant and its Python environment."""
 
 import asyncio
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager, closing, suppress
 from hmac import compare_digest
@@ -69,6 +69,21 @@ class _Search(_Payload):
     windows: list[_Window] = Field(max_length=5000)
     verify: bool = False
     allow_cloud: bool = True
+
+
+class _Group(_Payload):
+    id: str = Field(min_length=1, max_length=16)
+    # Detection spans from Home Assistant's journal: [camera, first second, last second].
+    spans: list[tuple[Camera, Timestamp, Timestamp]] = Field(max_length=400)
+
+
+class _Examples(_Payload):
+    groups: list[_Group] = Field(max_length=8)
+    limit: int = Field(default=3, ge=1, le=6)
+
+
+# Examples of one learned pattern should be separate visits, not three stills of one.
+_EXAMPLE_GAP = 600
 
 
 def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
@@ -303,6 +318,52 @@ class _Index:
             "confident": len(sure),
         }
 
+    def examples(self, request: _Examples) -> dict:
+        """Return a few saved frames per group of detection spans, newest visits first.
+
+        One frame per span, its earliest, so an example shows the moment a sensor fired.
+        Spans on separate days come first, then the rest, so a pattern is shown across the
+        week rather than as one busy evening.
+        """
+        cutoff = int(time()) - self.retention
+        groups = []
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN")
+            for group in request.groups:
+                spans = sorted(group.spans, key=lambda span: span[1], reverse=True)
+                found: list[tuple[str, int, bytes]] = []
+                days: set[int] = set()
+                for distinct in (True, False):
+                    for camera, first, last in spans:
+                        if len(found) >= request.limit:
+                            break
+                        if distinct and first // 86400 in days:
+                            continue
+                        if any(
+                            camera == taken and abs(first - at) < _EXAMPLE_GAP
+                            for taken, at, _ in found
+                        ):
+                            continue
+                        row = db.execute(
+                            "SELECT at, jpeg FROM frames WHERE camera=? AND at BETWEEN ? AND ? "
+                            "ORDER BY at LIMIT 1",
+                            (camera, max(first, cutoff), last),
+                        ).fetchone()
+                        if row:
+                            found.append((camera, row[0], row[1]))
+                            days.add(first // 86400)
+                found.sort(key=lambda item: (item[1], item[0]), reverse=True)
+                groups.append(
+                    {
+                        "id": group.id,
+                        "images": [
+                            {"camera": camera, "at": at, "jpeg": b64encode(jpeg).decode("ascii")}
+                            for camera, at, jpeg in found
+                        ],
+                    }
+                )
+        return {"groups": groups}
+
     def _verify(self, request: _Search, matches: list[dict], frames: list[bytes]) -> None:
         """Check a few frames at a time and keep whatever finishes before the deadline."""
         pool = ThreadPoolExecutor(3)
@@ -390,6 +451,10 @@ def create_app() -> Starlette:
         try:
             if request.url.path == "/index":
                 result = await asyncio.to_thread(index.add, _Frame.model_validate_json(body))
+            elif request.url.path == "/examples":
+                result = await asyncio.to_thread(
+                    index.examples, _Examples.model_validate_json(body)
+                )
             else:
                 result = await asyncio.to_thread(index.search, _Search.model_validate_json(body))
         except ValidationError as error:
@@ -397,7 +462,10 @@ def create_app() -> Starlette:
         return JSONResponse(result)
 
     app = Starlette(
-        routes=[Route(path, handle, methods=["POST"]) for path in ("/index", "/search", "/status")],
+        routes=[
+            Route(path, handle, methods=["POST"])
+            for path in ("/index", "/search", "/examples", "/status")
+        ],
         lifespan=lifespan,
     )
     app.state.index = index

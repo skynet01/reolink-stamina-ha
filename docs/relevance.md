@@ -42,7 +42,7 @@ Once it is running:
 - **An *Unusual* mark** appears on a row when something in it was rare for that camera. Only outliers are marked; nothing is ever labelled "common".
 - **Tap the mark, or the ⓘ on any row, for the evidence** — the sentence saying why, and each signal drawn as a bar either side of centre, right for rarer than chance. The longest bar is what made the event stand out. This works from the first day, before anything can be marked, which is how you tell it is doing something.
 - **An *Unusual* chip** in the filter row narrows four hundred rows to twelve. While a camera is still learning it reads *Learning…*.
-- **A chart button** on each camera, and one in the toolbar for all of them, opens what that camera has actually counted: when it sees each kind of thing, how long they last, what fired before them. It is also the only way to spot a camera that has learned something wrong.
+- **A chart button** on each camera, and one in the toolbar for all of them, opens what that camera has actually counted: when it sees each kind of thing, how long they last, what fired before them. It is also the only way to spot a camera that has learned something wrong. With [AI search](visual-search.md) on, administrators also see up to three recent snapshots for the busiest times of each kind, or for any hour they select on the chart. Vehicles at three in the morning that turn out to be headlights on a wall are easy to spot that way. The snapshots come from the search index on your network and only cover its retention, seven days by default.
 
 And, plainly, what it will **not** do:
 

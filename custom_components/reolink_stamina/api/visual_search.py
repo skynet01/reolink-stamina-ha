@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from aiohttp import ClientError
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
@@ -21,9 +23,11 @@ from ..visual_search import (
     CONF_TOKEN,
     CONF_URL,
     async_detection_spans,
+    async_example_spans,
     recording_windows,
 )
-from .shared import _access
+from .relevance import _camera_names
+from .shared import TARGET_SCHEMA, _access
 
 
 @websocket_api.websocket_command(
@@ -127,3 +131,83 @@ async def ws_search_settings(
     if result[CONF_EXTERNAL]:
         result[CONF_URL] = entry.options.get(CONF_URL, "")
     connection.send_result(msg["id"], result)
+
+
+_HOUR = vol.All(vol.Coerce(int), vol.Range(min=0, max=24))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/learned_examples",
+        vol.Required("targets"): vol.All(
+            cv.ensure_list, vol.Length(min=1, max=32), [TARGET_SCHEMA]
+        ),
+        vol.Required("kind"): vol.All(str, vol.Length(min=1, max=40)),
+        vol.Required("bands"): vol.All(
+            [vol.All(vol.ExactSequence([_HOUR, _HOUR]))], vol.Length(min=1, max=4)
+        ),
+        vol.Optional("limit", default=3): vol.All(vol.Coerce(int), vol.Range(min=1, max=3)),
+    }
+)
+@websocket_api.async_response
+async def ws_learned_examples(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return a few saved stills for a learned pattern: these cameras, this kind, these hours.
+
+    Admin-only and only with AI search on, the same as searching. The images come from the
+    search service on the user's network and pass through this connection, never a URL.
+    """
+    data = _access(hass, connection, msg)
+    if data is None:
+        return
+    if not connection.user.is_admin or data.search is None or data.relevance is None:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Visual search unavailable"
+        )
+        return
+    cameras = [camera_key(t["entry_id"], t["channel"]) for t in msg["targets"]]
+    bands = [(start % 24, end % 24) for start, end in msg["bands"]]
+    zone = await dt_util.async_get_time_zone(hass.config.time_zone)
+    zone = zone or dt_util.get_default_time_zone()
+    spans = await async_example_spans(
+        data.relevance.journal, cameras, msg["kind"], bands, zone, time.time()
+    )
+    try:
+        result = await data.search.post(
+            "examples",
+            {
+                "groups": [{"id": str(i), "spans": found} for i, found in enumerate(spans)],
+                "limit": msg["limit"],
+            },
+        )
+        groups = {group["id"]: group["images"] for group in result["groups"]}
+    except (TimeoutError, ClientError, ValueError, KeyError, TypeError):
+        connection.send_error(
+            msg["id"], "search_unavailable", "Check the visual search service and token."
+        )
+        return
+    names = _camera_names(hass)
+    connection.send_result(
+        msg["id"],
+        {
+            "bands": [
+                {
+                    "start": start,
+                    "end": end,
+                    "images": [
+                        {
+                            "camera": names.get(image["camera"], ""),
+                            "at": dt_util.as_local(
+                                dt_util.utc_from_timestamp(image["at"])
+                            ).isoformat(),
+                            "src": f"data:image/jpeg;base64,{image['jpeg']}",
+                        }
+                        for image in groups.get(str(index), [])
+                        if image.get("camera") in cameras and isinstance(image.get("jpeg"), str)
+                    ],
+                }
+                for index, (start, end) in enumerate(bands)
+            ]
+        },
+    )

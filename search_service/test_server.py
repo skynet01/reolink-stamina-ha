@@ -1,6 +1,6 @@
 """Exercise the search service without cameras, model downloads or provider calls."""
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from io import BytesIO
@@ -291,3 +291,62 @@ class SearchTest(TestCase):
             finally:
                 release.set()
             self.assertEqual(future.result()["provider"], "ollama")
+
+    def test_examples_pick_one_frame_per_visit(self):
+        """Saved frames for a learned pattern come one per visit, newest first."""
+        # Retention is one day in these tests, so keep everything inside it.
+        at = self.at - 7000
+        for offset in (0, 2, 5):
+            self._add(at + offset, "red")
+        self._add(at + 1000, "blue")
+        self._add(at + 5000, "green")
+        self._add(at + 5000, "green", camera="back")
+        request = {
+            "groups": [
+                {
+                    "id": "0",
+                    "spans": [
+                        ["front", at - 1, at + 8],
+                        ["front", at + 999, at + 1009],
+                        ["front", at + 4999, at + 5009],
+                        ["back", at + 4999, at + 5009],
+                        ["front", at + 6000, at + 6010],
+                    ],
+                },
+                {"id": "1", "spans": []},
+            ],
+            "limit": 3,
+        }
+        result = self.client.post("/examples", json=request).json()
+        first, empty = result["groups"]
+        self.assertEqual(empty, {"id": "1", "images": []})
+        found = [(image["camera"], image["at"]) for image in first["images"]]
+        # Newest first and one per span: the first of the three stills at `at`, never all
+        # three, and the span with no saved frame is skipped.
+        self.assertEqual(found, [("front", at + 5000), ("back", at + 5000), ("front", at + 1000)])
+        with Image.open(BytesIO(b64decode(first["images"][0]["jpeg"]))) as im:
+            self.assertLessEqual(max(im.size), 320)
+
+    def test_examples_skip_stills_of_the_same_visit(self):
+        """Stills minutes apart on one camera are one visit, not several examples."""
+        at = self.at - 3000
+        for offset in (0, 2, 5, 300):
+            self._add(at + offset)
+        spans = [["front", at - 1, at + 8], ["front", at + 299, at + 309]]
+        result = self.client.post(
+            "/examples", json={"groups": [{"id": "a", "spans": spans}], "limit": 3}
+        ).json()
+        # Two spans five minutes apart on one camera are one visit; the newer one is shown.
+        self.assertEqual([image["at"] for image in result["groups"][0]["images"]], [at + 300])
+
+    def test_examples_validate_and_authenticate(self):
+        """Examples need the token and a sane limit."""
+        self.assertEqual(
+            self.client.post("/examples", json={"groups": [], "limit": 9}).status_code, 400
+        )
+        self.assertEqual(
+            self.client.post(
+                "/examples", json={"groups": []}, headers={"authorization": "x"}
+            ).status_code,
+            401,
+        )

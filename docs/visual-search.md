@@ -20,6 +20,10 @@ On TrackMix and other dual-lens cameras they come from the wide lens. Snapshots 
 
 The service embeds each frame whole and as overlapping square crops along its long side, three for a 16:9 camera, so a car at the edge of a wide view is no longer a few pixels. That costs about four CLIP passes per snapshot, around 60 ms on an Apple M4 and roughly a second on a Raspberry Pi 5. It keeps 320-pixel JPEGs, their detection kinds and CLIP vectors in a local SQLite volume for seven days by default. At about 3,000 snapshots a day that is roughly 330 MB. After an upgrade, the service converts older snapshots in the background and they stay searchable meanwhile. It excludes expired results immediately and deletes expired rows on startup and every 15 minutes. Videos stay on the recorder. Protect this volume and any backups like the recordings themselves.
 
+## Snapshots of what a camera learned
+
+With search on, the chart of what a camera has learned shows a few snapshots from the index for the busiest times of each detection type. Select a bar on the chart for another hour. They are the detections the chart counted, so a pattern learned from the wrong thing is easy to see. Only administrators see them, the same as search.
+
 ## Choose where search runs
 
 As an administrator, open the Stamina panel settings. Hover over an information icon or tap it for setup steps.

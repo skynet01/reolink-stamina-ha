@@ -18,6 +18,7 @@ from custom_components.reolink_stamina.const import DOMAIN
 from custom_components.reolink_stamina.visual_search import (
     _Rejected,
     async_detection_spans,
+    async_example_spans,
     valid_endpoint,
 )
 
@@ -408,3 +409,90 @@ def test_analysis_routine_is_a_lookup(hass):
     analysis = Analysis(hass, journal=None)
     # An empty model, as before the first rebuild: unknown, so every still is taken.
     assert analysis.routine("entry:0", "person") is None
+
+
+async def test_example_spans_follow_the_learned_clock():
+    def change(at, state, kind="vehicle", entity="binary_sensor.car"):
+        return SimpleNamespace(entity_id=entity, kind=kind, state=state, at=at)
+
+    # 03:10 and 23:30 UTC on one day, plus a person and a sensor still on at 03:50.
+    day = datetime(2026, 1, 5, tzinfo=UTC).timestamp()
+    journal = SimpleNamespace(
+        async_transitions=AsyncMock(
+            return_value=[
+                change(day + 3 * 3600 + 600, "on"),
+                change(day + 3 * 3600 + 620, "off"),
+                change(day + 3 * 3600 + 700, "on", "person", "binary_sensor.person"),
+                change(day + 3 * 3600 + 3000, "on", entity="binary_sensor.car_2"),
+                change(day + 23 * 3600 + 1800, "on"),
+                change(day + 23 * 3600 + 1801, "off"),
+            ]
+        )
+    )
+    now = day + 86400
+    bands = await async_example_spans(
+        journal, ["cam"], "vehicle", [(3, 6), (22, 2), (12, 15)], UTC, now
+    )
+    journal.async_transitions.assert_awaited_once_with(
+        camera="cam", since=now - 8 * 86400, until=now
+    )
+    three = day + 3 * 3600
+    assert bands[0] == [
+        ["cam", int(three + 3000) - 1, int(three + 3000 + 600) + 1],
+        ["cam", int(three + 600) - 1, int(three + 620) + 1],
+    ]
+    # A band can wrap past midnight.
+    assert bands[1] == [["cam", int(day + 23 * 3600 + 1800) - 1, int(day + 23 * 3600 + 1808) + 1]]
+    assert bands[2] == []
+
+
+async def test_learned_examples_admin_only(
+    hass, hass_ws_client, hass_read_only_access_token, setup_search
+):
+    data = setup_search.data
+    entry_id, channel = setup_search.camera.split(":")
+    command = {
+        "type": f"{DOMAIN}/learned_examples",
+        "targets": [{"entry_id": entry_id, "channel": int(channel)}],
+        "kind": "vehicle",
+        "bands": [[3, 6], [22, 2]],
+    }
+    data.search.post = AsyncMock(
+        return_value={
+            "groups": [
+                {
+                    "id": "0",
+                    "images": [
+                        {"camera": setup_search.camera, "at": 1767582000, "jpeg": "anBlZw=="},
+                        {"camera": "someone:else", "at": 1767582000, "jpeg": "anBlZw=="},
+                    ],
+                },
+                {"id": "1", "images": []},
+            ]
+        }
+    )
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    await reader.send_json_auto_id(command)
+    assert (await reader.receive_json())["error"]["code"] == "unauthorized"
+    data.search.post.assert_not_awaited()
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(command)
+    result = (await client.receive_json())["result"]
+    assert [band["start"] for band in result["bands"]] == [3, 22]
+    (image,) = result["bands"][0]["images"]
+    assert image["src"] == "data:image/jpeg;base64,anBlZw=="
+    # Local time, in Home Assistant's zone (the test default is US/Pacific).
+    assert image["at"] == "2026-01-04T19:00:00-08:00"
+    assert result["bands"][1]["images"] == []
+    route, payload = data.search.post.call_args.args
+    assert route == "examples"
+    assert payload["limit"] == 3 and [g["id"] for g in payload["groups"]] == ["0", "1"]
+
+    data.search.post.side_effect = TimeoutError
+    await client.send_json_auto_id(command)
+    assert (await client.receive_json())["error"]["code"] == "search_unavailable"
+
+    data.search = None
+    await client.send_json_auto_id(command)
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"

@@ -17,6 +17,19 @@ export class StaminaApi {
   }
 
   /**
+   * A few saved AI search stills of what these cameras learned as `kind`, per local-hour band.
+   * Admin-only, like search itself; the images arrive over this connection as data URLs.
+   */
+  async learnedExamples(targets, kind, bands) {
+    return this.hass.callWS({
+      type: `${DOMAIN}/learned_examples`,
+      targets: targets.map(({ entryId, channel }) => ({ entry_id: entryId, channel })),
+      kind,
+      bands,
+    });
+  }
+
+  /**
    * Subscribe to event rows. The first message is a snapshot built from cache and
    * arrives immediately; `patch` messages follow as each device answers.
    */

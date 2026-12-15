@@ -453,6 +453,7 @@ class ReolinkStaminaPanel extends HTMLElement {
         title: event.detail.camera.name,
         eyebrow: event.detail.device.name,
         targets: [{ entryId: event.detail.device.entry_id, channel: event.detail.camera.channel }],
+        examples: Boolean(this._store?.options?.visual_search),
       });
     });
 
@@ -471,6 +472,7 @@ class ReolinkStaminaPanel extends HTMLElement {
         eyebrow: "Everything selected",
         targets: cameras.map((camera) => ({ entryId: camera.entry_id, channel: camera.channel })),
         names,
+        examples: Boolean(this._store?.options?.visual_search),
       });
     });
     this._list = el("reolink-event-list", { class: "pane-list scroll" });
