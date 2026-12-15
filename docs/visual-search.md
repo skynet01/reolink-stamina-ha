@@ -4,15 +4,19 @@ Select cameras, dates and detection types on the timeline. Open **Search footage
 
 “Cat in the morning” searches for a cat between 5 a.m. and noon in Home Assistant's time zone. Try “before 7:30”, “after 10pm” or “between 3 and 5pm” to narrow the time. Use the date picker for specific days. Dawn and dusk use fixed hours. For a recording that overlaps two separate time ranges, search uses the longer overlap.
 
-“Kids playing with RC truck” expands RC to “remote controlled toy”. CLIP ranks the closest snapshots even when none matches exactly. A small toy or an action that happens between snapshots may be missing.
+“Kids playing with RC truck” expands RC to “remote controlled toy”. A small toy or an action that happens between snapshots may be missing.
+
+Words for something a Reolink camera detects put those detections first. Car, truck, van, SUV and vehicle match vehicle detections. Dog, cat, pet and animal match animals. Person, man, woman, kid and someone match people, faces and doorbell visitors. Package, parcel and delivery match packages. Results within each group keep the CLIP order. A search without these words, such as “snow on the lawn”, relies on CLIP alone. The labels come from the camera's detection sensors as recorded by Stamina, so snapshots indexed before this feature get them too.
+
+Each search is judged on its own terms. CLIP scores the query against the newest 2,000 snapshots from all cameras, and a result counts as a match when the camera labelled it or when it stands well clear of the rest. When nothing does, search says there is no confident match and offers the closest images separately. With fewer than 30 snapshots in the index, every result shows, closest first.
 
 Search covers the newest 2,000 playable rows in the current filters. Each row gets one result for its best snapshot. The count shows how many rows had an image to compare. A recording can have several detections or none at all.
 
 ## What gets saved
 
-Once enabled, Stamina requests a low-resolution snapshot when a Reolink detection sensor turns on. It covers all cameras Stamina monitors, even with the panel closed. Overlapping triggers on one camera share a snapshot for five seconds. Busy or unavailable cameras can miss a moment. Older recordings and stretches without detections have no images to search.
+Once enabled, Stamina requests three low-resolution snapshots when a Reolink detection sensor turns on: at once, two seconds later and five seconds later. On TrackMix and other dual-lens cameras they come from the wide lens. Snapshots cover all cameras Stamina monitors, even with the panel closed. Overlapping triggers on one camera join the running set. Stamina takes snapshots on at most six cameras at a time and at most 60 per camera per hour, so a busy street camera cannot keep a small host busy all day. Busy or unavailable cameras can miss a moment. Older recordings and stretches without detections have no images to search.
 
-The service keeps resized JPEGs and their CLIP vectors in a local SQLite volume for seven days by default. It excludes expired results immediately and deletes expired rows on startup and every 15 minutes. Videos stay on the recorder. Protect this volume and any backups like the recordings themselves.
+The service embeds each frame whole and as overlapping square crops along its long side, three for a 16:9 camera, so a car at the edge of a wide view is no longer a few pixels. That costs about four CLIP passes per snapshot, around 60 ms on an Apple M4 and roughly a second on a Raspberry Pi 5. It keeps 320-pixel JPEGs, their detection kinds and CLIP vectors in a local SQLite volume for seven days by default. At about 3,000 snapshots a day that is roughly 330 MB. After an upgrade, the service converts older snapshots in the background and they stay searchable meanwhile. It excludes expired results immediately and deletes expired rows on startup and every 15 minutes. Videos stay on the recorder. Protect this volume and any backups like the recordings themselves.
 
 ## Choose where search runs
 
@@ -44,7 +48,7 @@ If the host has little memory, start just the index with `docker compose up -d -
 
 ## Optional Cloudflare checks
 
-A normal search stays local. **Check top matches with a vision model** applies to one search. With Cloudflare enabled, the service sends your query and up to three resized images to Cloudflare. With Cloudflare off, out of quota or unreachable, it asks the local Moondream model. If a model times out or returns nothing, the local ranking still works. Check the recording before relying on a description.
+A normal search stays local. **Check top matches with a vision model** applies to one search. It asks the model whether each of the top ten images shows what you searched for. A yes makes the image a match and a no removes it from the matches. With Cloudflare enabled, the service sends your query and up to ten resized images to Cloudflare. That uses ten of the 100 daily requests. With Cloudflare off, out of quota or unreachable, it asks the local Moondream model. If a model times out or returns nothing, the local ranking still works. Check the recording before relying on a description.
 
 Use a [Workers Free account](https://developers.cloudflare.com/workers-ai/platform/pricing/). Free accounts stop at the daily allowance. A paid account can incur charges. Stamina cannot verify your billing plan. The cloud model is Mistral Small 3.1. Review [how Workers AI processes images](https://developers.cloudflare.com/workers-ai/platform/data-usage/) before enabling it.
 

@@ -99,7 +99,7 @@ class SearchSettings extends HTMLElement {
       el("label", {}, "Service token", this._token));
     this._details = el("div", {}, option("search_external", "Use an external service"), this._fields,
       option("search_cloudflare", "Allow Cloudflare vision checks"),
-      el("p", {class:"small dim", text:"Cloudflare receives up to three images and your query only when you ask it to check matches."}));
+      el("p", {class:"small dim", text:"Cloudflare receives up to ten images and your query only when you ask it to check matches."}));
     this._error = el("div", {role:"alert"});
     this._save = el("button", {type:"submit", class:"btn btn--primary", text:"Save"});
     this._dialog = el("dialog", {"aria-labelledby":"settings-title",

@@ -35,3 +35,22 @@ export function rankedMatches(rows, matches) {
   }
   return results;
 }
+
+/**
+ * Split ranked hits into what the service is confident about and the closest of the rest.
+ * An older service sends no flag, and everything it returns counts as a match.
+ */
+export function splitMatches(hits) {
+  const sure = [];
+  const unsure = [];
+  for (const hit of hits) (hit.match.confident === false ? unsure : sure).push(hit);
+  return { sure, unsure };
+}
+
+const KIND_NAMES = { vehicle: "Vehicle", animal: "Animal", person: "Person", package: "Package", doorbell: "Visitor", face: "Face" };
+
+/** The camera's own detection behind a labelled match, in the panel's words. */
+export function matchLabel(match) {
+  if (!match.label || !Array.isArray(match.kinds)) return "";
+  return match.kinds.map((kind) => KIND_NAMES[kind]).filter(Boolean).join(", ");
+}

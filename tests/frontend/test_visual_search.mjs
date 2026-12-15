@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { StaminaApi } from "../../custom_components/reolink_stamina/frontend/api.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
-import { rankedMatches, sameScope, searchScope } from "../../custom_components/reolink_stamina/frontend/visual-search.js";
+import { matchLabel, rankedMatches, sameScope, searchScope, splitMatches } from "../../custom_components/reolink_stamina/frontend/visual-search.js";
 
 const api = new StaminaApi({ callWS: (payload) => payload });
 const store = new StaminaStore(api);
@@ -37,4 +37,15 @@ const many = Array.from({ length: 2001 }, (_, i) => row(String(i)));
 const limited = searchScope({ events: many, isCameraSelected: () => true });
 assert.equal(limited.size, 2000);
 assert.equal(limited.has("2000"), false);
+// No confident match is its own state, and an older service's results all count.
+const split = splitMatches([
+  { match: { confident: true } }, { match: { confident: false } }, { match: {} },
+]);
+assert.equal(split.sure.length, 2);
+assert.equal(split.unsure.length, 1);
+assert.deepEqual(splitMatches([{ match: { confident: false } }]).sure, []);
+assert.equal(matchLabel({ label: true, kinds: ["vehicle", "motion"] }), "Vehicle");
+assert.equal(matchLabel({ label: true, kinds: ["doorbell", "person"] }), "Visitor, Person");
+assert.equal(matchLabel({ label: false, kinds: ["vehicle"] }), "");
+assert.equal(matchLabel({}), "");
 console.log("  ok visual search");

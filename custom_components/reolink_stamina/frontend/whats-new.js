@@ -36,8 +36,9 @@ export const FEATURES = [
     icon: "mdi:magnify",
     title: "Search footage with AI",
     text:
-      'Try "cat in the morning" or "kids playing with an RC truck". AI ranks detection ' +
-      "snapshots from the cameras and dates you picked. Open a result to play the recording " +
+      'Try "cat in the morning" or "car arriving home". AI ranks detection snapshots from ' +
+      "the cameras and dates you picked, with the camera's own vehicle, animal or person " +
+      "detections first. When nothing fits, it says so. Open a result to play the recording " +
       "at that moment.",
     where:
       "Once AI search is enabled, choose <b>Search footage</b> in the header. " +

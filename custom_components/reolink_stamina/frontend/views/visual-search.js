@@ -1,7 +1,7 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { formatTime } from "../format.js";
 import { SHARED } from "../theme.js";
-import { rankedMatches, sameScope, searchScope, SEARCH_LIMIT } from "../visual-search.js";
+import { matchLabel, rankedMatches, sameScope, searchScope, splitMatches, SEARCH_LIMIT } from "../visual-search.js";
 
 const STYLES = /* css */ `
 :host { display: contents; }
@@ -34,6 +34,8 @@ label { min-height: 36px; margin-top: 6px; cursor: pointer; }
 .result .icon { color: var(--rv-accent); }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 .description { margin-top: 6px; line-height: 1.4; }
+.result--weak { opacity: 0.72; }
+.more { width: 100%; padding: 12px 18px; border-top: 1px solid var(--rv-line); color: var(--rv-accent); text-align: left; }
 `;
 
 const PROVIDERS = { clip: "Local search", ollama: "Local Ollama", cloudflare: "Cloudflare" };
@@ -86,7 +88,7 @@ class VisualSearch extends HTMLElement {
     if (!this._dialog) this._build();
     this._store = store;
     this.shadowRoot.getElementById("privacy").textContent = store.options.search_cloudflare
-      ? "If checked, Stamina may send your search and up to three images to Cloudflare."
+      ? "If checked, Stamina may send your search and up to ten images to Cloudflare."
       : "Use the vision model on your search host, if available. Cloudflare is off.";
     this._dialog.showModal();
     this.refresh();
@@ -140,18 +142,27 @@ class VisualSearch extends HTMLElement {
       this.refresh();
       if (this._pending !== pending) return;
       const hits = rankedMatches(this._rows, response.matches);
+      const { sure, unsure } = splitMatches(hits);
       const coverage = `${response.indexed} of ${response.eligible ?? this._rows.size} events indexed.`;
       const checked = hits.filter(({ match }) => match.provider !== "clip");
-      const rejected = checked.length && checked.every(({ match }) =>
-        match.provider === "cloudflare" && /^no:/i.test(match.description));
       const summary = response.eligible === 0 ? "No recordings in that time range. Try another time or camera."
         : !response.indexed ? "No images yet. Search covers new detections after setup."
         : !hits.length ? "No matches. Try a different description."
+        : !sure.length ? `No confident match for “${this._query.value.trim()}”.`
         : verify && response.provider === "clip" ? "Vision unavailable. Showing local matches."
-        : rejected ? "The model ruled out the images it checked. Other results are unverified."
+        : response.judged === false ? "Too few images to judge matches yet. Closest first."
+        : sure.some(({ match }) => match.label) ? "Camera detections that fit your search first."
+        : checked.length ? "Matches the vision model confirmed first."
         : "Closest matches first.";
       this._status.textContent = `${coverage} ${summary}`;
-      this._results.replaceChildren(...hits.map((hit) => this._result(hit)));
+      const results = sure.map((hit) => this._result(hit));
+      if (unsure.length) {
+        const label = sure.length ? `Show ${unsure.length} weaker result${unsure.length === 1 ? "" : "s"}` : "Show the closest images anyway";
+        const more = el("button", { type: "button", class: "more", text: label,
+          onclick: () => more.replaceWith(...unsure.map((hit) => this._result(hit, true))) });
+        results.push(more);
+      }
+      this._results.replaceChildren(...results);
     } catch {
       if (this._pending === pending) this._status.textContent = "Search failed. Check the local search service and try again.";
     } finally {
@@ -162,11 +173,11 @@ class VisualSearch extends HTMLElement {
     }
   }
 
-  _result({ row, match, seek }) {
+  _result({ row, match, seek }, weak = false) {
     const at = new Date(match.at * 1000);
     const day = at.toLocaleDateString(undefined, { month: "short", day: "numeric" });
     return el("button", {
-      class: "row result", dataset: { id: row.id },
+      class: weak ? "row result result--weak" : "row result", dataset: { id: row.id },
       "aria-current": String(this._store.selectedEventId === row.id),
       onclick: (event) => {
         this.refresh();
@@ -180,7 +191,8 @@ class VisualSearch extends HTMLElement {
       el("div", { class: "h3", text: row.camera }),
       el("div", { class: "meta small dim" },
         el("span", { class: "tabular", text: `${day}, ${formatTime(at)}` }),
-        el("span", { text: PROVIDERS[match.provider] || "Local search" })
+        el("span", { text: PROVIDERS[match.provider] || "Local search" }),
+        matchLabel(match) && el("span", { text: `${matchLabel(match)} detection` })
       ),
       match.description && el("div", { class: "description", text: match.description })
     ));
