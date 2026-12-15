@@ -25,6 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 CONF_SEARCH = "visual_search"
 CONF_URL = "search_url"
 CONF_TOKEN = "search_token"
+LOCAL_URL = "http://local-stamina-search:8099"
 
 
 def valid_endpoint(url: str, token: str) -> bool:
@@ -33,6 +34,8 @@ def valid_endpoint(url: str, token: str) -> bool:
         32 <= len(token) <= 256 and token.isascii() and token.isprintable() and " " not in token
     ):
         return False
+    if url == LOCAL_URL:
+        return True
     try:
         origin = URL(url)
         if (

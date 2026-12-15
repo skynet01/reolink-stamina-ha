@@ -13,6 +13,7 @@
   },
   "options": {
     "error": {
+      "missing_search_app": "Install the Stamina Search app on this Home Assistant host, or select an external search service.",
       "invalid_search": "Enter an HTTPS address or a private IP address with HTTP. Enter a token of at least 32 ASCII characters when setting up or changing the address."
     },
     "step": {
@@ -24,16 +25,27 @@
           "require_admin": "Restrict the panel to administrators",
           "verify_tls": "Verify the recorder's HTTPS certificate",
           "visual_search": "Enable visual search for administrators",
-          "search_url": "Search service address",
-          "search_token": "Search service token"
+          "search_external": "Use an external search service",
+          "search_cloudflare": "Allow Cloudflare vision checks"
         },
         "data_description": {
           "hide_timer": "On: person, vehicle and animal, with motion as a filter. Off also brings back scheduled and unlabelled recordings, which dominate a 24/7 recorder.",
           "require_admin": "Off lets non-admin users open the panel.",
           "verify_tls": "Off suits the self-signed certificate Reolink ships. On only if you installed one this Home Assistant trusts.",
           "visual_search": "Send a snapshot from each camera to your search service when a detection starts. The service keeps images for seven days by default.",
+          "search_external": "Leave off for the local Stamina Search app. Turn on to enter the address and token on the next page.",
+          "search_cloudflare": "Optional. Set up Workers AI on the search host first. Open the Stamina panel settings for the setup guides."
+        }
+      },
+      "external": {
+        "title": "External search service",
+        "data": {
+          "search_url": "Search service address",
+          "search_token": "Search service token"
+        },
+        "data_description": {
           "search_url": "Use HTTPS or a trusted private network, for example http://192.168.1.20:8099.",
-          "search_token": "Leave blank to keep the saved token for the same address. Turning search off clears the token."
+          "search_token": "Leave blank to keep the saved token for the same address."
         }
       },
       "player": {

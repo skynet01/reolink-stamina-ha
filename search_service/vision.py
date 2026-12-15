@@ -75,6 +75,11 @@ class Vision:
         if "cloud" in self._model.lower():
             self._local = ""
 
+    @property
+    def cloud_configured(self) -> bool:
+        """Report configuration only, without a paid probe or account details."""
+        return bool(self._cloud)
+
     def _reserve(self, day: str, *, exhausted: bool = False) -> bool:
         # Commit before the HTTP request. A timeout can still consume neurons.
         # SQLite serializes concurrent reservations, including across processes.
@@ -164,7 +169,7 @@ class Vision:
             return ""
         return _description(body)
 
-    def describe(self, query: str, jpeg: bytes) -> tuple[str, str]:
+    def describe(self, query: str, jpeg: bytes, allow_cloud: bool = True) -> tuple[str, str]:
         """Return a short visual assessment and its source, or leave the match alone."""
         if not jpeg or len(jpeg) > 512 * 1024 or not (self._cloud or self._local):
             return "", "clip"
@@ -178,7 +183,7 @@ class Vision:
         # Moondream can stop without a single word on multi-part prompts.
         question = f"Is there {' '.join(query.split())[:240]} in this image?"
         for url, provider, check, instruction in (
-            (self._cloud, "cloudflare", self._cloudflare, prompt),
+            (self._cloud if allow_cloud else "", "cloudflare", self._cloudflare, prompt),
             (self._local, "ollama", self._ollama, question),
         ):
             if url:

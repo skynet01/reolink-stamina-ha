@@ -73,8 +73,9 @@ from .const import (
     SYNC_KIND_CHOICES,
 )
 from .reolink_registry import async_discover_devices, async_has_configured_nvr
+from .search_settings import CONF_CLOUD, CONF_EXTERNAL, search_defaults, search_options
 from .signal_picker import async_unhelpful_signals
-from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, valid_endpoint
+from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, LOCAL_URL
 
 
 class ReolinkStaminaConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -153,22 +154,21 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
         counting should watch — so the page you want is the one you land on.
         """
         options = self.config_entry.options
+        defaults = search_defaults(options)
         errors = {}
         if user_input is not None:
-            pending = {**options, **user_input}
-            if pending.get(CONF_SEARCH):
-                url = pending.get(CONF_URL, "").strip().rstrip("/")
-                token = user_input.get(CONF_TOKEN, "").strip()
-                if not token and url == options.get(CONF_URL):
-                    token = options.get(CONF_TOKEN, "")
-                if not valid_endpoint(url, token):
-                    errors["base"] = "invalid_search"
-                pending.update({CONF_URL: url, CONF_TOKEN: token})
+            self._pending = {**options, **user_input}
+            if self._pending.get(CONF_SEARCH) and self._pending.get(CONF_EXTERNAL):
+                return await self.async_step_external()
+            try:
+                values = await search_options(self.hass, options, self._pending)
+            except ValueError as err:
+                errors["base"] = str(err)
+                defaults.update(user_input)
             else:
-                pending.pop(CONF_TOKEN, None)
-                pending.pop(CONF_URL, None)
-            if not errors:
-                self._pending = pending
+                self._pending.pop(CONF_TOKEN, None)
+                self._pending.pop(CONF_URL, None)
+                self._pending.update(values)
                 return await self.async_step_player()
 
         return self.async_show_form(
@@ -193,10 +193,44 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
                         default=options.get(CONF_VERIFY_TLS, DEFAULT_VERIFY_TLS),
                     ): selector.BooleanSelector(),
                     vol.Optional(
-                        CONF_SEARCH, default=options.get(CONF_SEARCH, False)
+                        CONF_SEARCH, default=defaults[CONF_SEARCH]
                     ): selector.BooleanSelector(),
                     vol.Optional(
-                        CONF_URL, default=options.get(CONF_URL, "")
+                        CONF_EXTERNAL, default=defaults[CONF_EXTERNAL]
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_CLOUD, default=defaults[CONF_CLOUD]
+                    ): selector.BooleanSelector(),
+                }
+            ),
+        )
+
+    async def async_step_external(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a host and password only for an external service."""
+        options = self.config_entry.options
+        url = options.get(CONF_URL, "")
+        errors = {}
+        if user_input is not None:
+            try:
+                values = await search_options(
+                    self.hass, options, {**search_defaults(self._pending), **user_input}
+                )
+            except ValueError as err:
+                errors["base"] = str(err)
+                url = user_input.get(CONF_URL, "")
+            else:
+                self._pending.update(values)
+                return await self.async_step_player()
+        return self.async_show_form(
+            step_id="external",
+            errors=errors,
+            last_step=False,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_URL, default="" if url == LOCAL_URL else url
                     ): selector.TextSelector(),
                     vol.Optional(CONF_TOKEN): selector.TextSelector(
                         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)

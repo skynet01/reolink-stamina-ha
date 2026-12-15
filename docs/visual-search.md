@@ -14,6 +14,13 @@ Once enabled, Stamina requests a low-resolution snapshot when a Reolink detectio
 
 The service keeps resized JPEGs and their CLIP vectors in a local SQLite volume for seven days by default. It excludes expired results immediately and deletes expired rows on startup and every 15 minutes. Videos stay on the recorder. Protect this volume and any backups like the recordings themselves.
 
+## Choose where search runs
+
+As an administrator, open the Stamina panel settings. Hover over an information icon or tap it for setup steps.
+
+- **Home Assistant on a Pi**. Copy the `search_service` directory without any private `.env` file to `/addons/stamina_search`. Refresh the app store and install Stamina Search under Local apps. Select **Enable AI search** and save. Stamina starts the app and handles the connection. The Pi app includes CLIP. It has no bundled Ollama server.
+- **Another computer**. Install the service below. Select **Enable AI search** and **Use an external service**, then enter its address and token. Each host has its own index.
+
 ## Install on an always-on host
 
 Use a Linux host with Docker Compose and CPU capacity for image indexing. The search service runs separately from Home Assistant. No desktop GPU is required. Model downloads need internet access.
@@ -31,7 +38,7 @@ docker compose up -d --build
 docker compose exec ollama ollama pull moondream
 ```
 
-Install this fork's `custom_components/reolink_stamina` directory in Home Assistant and restart Core. Under **Settings > Devices & services > Reolink Stamina > Configure**, turn on visual search. Enter the service address (for example `http://192.168.1.20:8099`) and copy the search token from the private `.env` file. Finish the options pages, reopen the panel and wait for a new detection to appear in a recording. Only administrators can search.
+Install this fork's `custom_components/reolink_stamina` directory in Home Assistant and restart Core. Use the service address (for example `http://192.168.1.20:8099`) and the search token from the private `.env` file. Wait for a new detection to appear in a recording. Only administrators can search.
 
 If the host has little memory, start just the index with `docker compose up -d --build search`. Local ranking works without Ollama. To change retention, set `STAMINA_RETENTION_DAYS` to 1 through 30 in `.env` and run `docker compose up -d`.
 
@@ -41,7 +48,7 @@ A normal search stays local. **Check top matches with a vision model** applies t
 
 Use a [Workers Free account](https://developers.cloudflare.com/workers-ai/platform/pricing/). Free accounts stop at the daily allowance. A paid account can incur charges. Stamina cannot verify your billing plan. The cloud model is Mistral Small 3.1. Review [how Workers AI processes images](https://developers.cloudflare.com/workers-ai/platform/data-usage/) before enabling it.
 
-Add these settings to the search host's private `.env` and run `docker compose up -d`. Use an API token scoped to Workers AI for that account. Keep it out of Home Assistant.
+If the guide says your host already has credentials, select **Allow Cloudflare vision checks** and save. Otherwise open [Workers AI](https://dash.cloudflare.com/?to=/:account/ai/workers-ai), select **Use REST API** and [copy the account ID and create a token](https://developers.cloudflare.com/workers-ai/get-started/rest-api/). On the Pi, enter both in the Stamina Search app configuration, enable the free plan option and restart the app. On an external host, add these settings to its private `.env` and run `docker compose up -d`. Then enable Cloudflare checks in Stamina. Keep the Cloudflare token separate from the search service token.
 
 ```dotenv
 STAMINA_CF_FREE_PLAN=true

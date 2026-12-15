@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import ClientError
@@ -13,8 +14,9 @@ import voluptuous as vol
 from ..const import DOMAIN
 from ..relevance.journal import camera_key
 from ..reolink_registry import async_discover_devices
+from ..search_settings import CONF_CLOUD, CONF_EXTERNAL, search_defaults, search_options
 from ..time_of_day import filter_windows, parse_time_of_day
-from ..visual_search import recording_windows
+from ..visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, recording_windows
 from .shared import _access
 
 
@@ -56,9 +58,10 @@ async def ws_visual_search(
         )
         return
     try:
-        result = await data.search.post(
-            "search", {"windows": windows, "query": query or msg["query"], "verify": msg["verify"]}
-        )
+        payload = {"windows": windows, "query": query or msg["query"], "verify": msg["verify"]}
+        if msg["verify"] and not data.search.entry.options.get(CONF_CLOUD, False):
+            payload["allow_cloud"] = False
+        result = await data.search.post("search", payload)
         if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
             raise ValueError
     except (TimeoutError, ClientError, ValueError):
@@ -67,3 +70,49 @@ async def ws_visual_search(
         )
         return
     connection.send_result(msg["id"], {**result, "eligible": len(windows)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/search_settings",
+        vol.Optional("settings"): {
+            vol.Required(CONF_SEARCH): bool,
+            vol.Required(CONF_EXTERNAL): bool,
+            vol.Required(CONF_CLOUD): bool,
+            vol.Optional(CONF_URL): vol.All(str, vol.Length(max=1024)),
+            vol.Optional(CONF_TOKEN): vol.All(str, vol.Length(max=256)),
+        },
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_search_settings(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Configure only the search fields, without returning saved tokens to the panel."""
+    data = _access(hass, connection, msg)
+    if data is None:
+        return
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    if "settings" in msg:
+        try:
+            values = await search_options(hass, entry.options, msg["settings"])
+        except ValueError as err:
+            connection.send_error(msg["id"], str(err), "Check your search settings")
+            return
+        options = dict(entry.options)
+        options.pop(CONF_TOKEN, None)
+        options.pop(CONF_URL, None)
+        options.update(values)
+        hass.config_entries.async_update_entry(entry, options=options)
+    result = search_defaults(entry.options)
+    if "settings" not in msg and data.search is not None:
+        try:
+            async with asyncio.timeout(2):
+                status = await data.search.post("status", {})
+            result["cloud_configured"] = status.get("cloud_configured") is True
+        except (TimeoutError, ClientError, ValueError, AttributeError):
+            pass
+    if result[CONF_EXTERNAL]:
+        result[CONF_URL] = entry.options.get(CONF_URL, "")
+    connection.send_result(msg["id"], result)

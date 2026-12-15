@@ -50,6 +50,7 @@ class _Search(_Payload):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
     windows: list[_Window] = Field(max_length=5000)
     verify: bool = False
+    allow_cloud: bool = True
 
 
 def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
@@ -164,7 +165,9 @@ class _Index:
             try:
                 for match, jpeg in zip(matches[:3], frames, strict=True):
                     try:
-                        description, provider = self.vision.describe(request.query, jpeg)
+                        description, provider = self.vision.describe(
+                            request.query, jpeg, request.allow_cloud
+                        )
                     except Exception:
                         continue
                     match.update(description=description, provider=provider)
@@ -213,6 +216,8 @@ def create_app() -> Starlette:
             request.headers.get("authorization", "").encode(), f"Bearer {token}".encode()
         ):
             raise HTTPException(401)
+        if request.url.path == "/status":
+            return JSONResponse({"cloud_configured": index.vision.cloud_configured})
         body = bytearray()
         try:
             async with asyncio.timeout(15):
@@ -232,6 +237,6 @@ def create_app() -> Starlette:
         return JSONResponse(result)
 
     return Starlette(
-        routes=[Route(path, handle, methods=["POST"]) for path in ("/index", "/search")],
+        routes=[Route(path, handle, methods=["POST"]) for path in ("/index", "/search", "/status")],
         lifespan=lifespan,
     )

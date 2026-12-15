@@ -12,6 +12,7 @@ import { ToolbarFold } from "./fold.js";
 import { StaminaApi } from "./api.js";
 import { shouldIntroduce } from "./whats-new.js";
 import "./views/whats-new.js";
+import "./views/search-settings.js";
 import { StaminaStore } from "./store.js";
 import {
   GUTTER,
@@ -389,6 +390,8 @@ class ReolinkStaminaPanel extends HTMLElement {
     );
 
     this._search = el("reolink-visual-search");
+    this._searchSettings = el("reolink-search-settings");
+    this._searchSettings.addEventListener("search-saved", () => window.location.reload());
     this._searchButton = el(
       "button",
       {
@@ -417,7 +420,9 @@ class ReolinkStaminaPanel extends HTMLElement {
           class: "icon-btn",
           title: "Settings",
           "aria-label": "Reolink Stamina settings",
-          onclick: () => this._openSettings(),
+          onclick: () => this._hass.user?.is_admin
+            ? this._searchSettings.open(this._hass, () => this._openSettings())
+            : this._openSettings(),
         },
         icon("mdi:cog-outline")
       ),
@@ -540,7 +545,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     // content rather than sitting beside it, so anything parented to that content is not in
     // the document while the picker is up — which is why the introduction could not be opened
     // from the setup page at all.
-    this.shadowRoot.append(header, this._body, this._learned, this._relevance, this._whatsNew, this._search);
+    this.shadowRoot.append(header, this._body, this._learned, this._relevance, this._whatsNew, this._search, this._searchSettings);
     this._built = true;
     this._syncMenuButton();
     // The panel may well have been measured before there was anything to lay out.

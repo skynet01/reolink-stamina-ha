@@ -93,6 +93,7 @@ async def test_admin_search_scoped_to_recordings(hass, hass_ws_client, setup_sea
     await client.send_json_auto_id({**COMMAND, "events": [row], "verify": True})
     assert (await client.receive_json())["error"]["code"] == "search_unavailable"
     assert data.search.post.call_args.args[1]["verify"] is True
+    assert data.search.post.call_args.args[1]["allow_cloud"] is False
 
 
 async def test_non_admin_cannot_request_external_checks(
@@ -103,6 +104,8 @@ async def test_non_admin_cannot_request_external_checks(
     result = await client.receive_json()
     assert not result["result"]["options"]["visual_search"]
     await client.send_json_auto_id({**COMMAND, "verify": True})
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"
+    await client.send_json_auto_id({"type": f"{DOMAIN}/search_settings"})
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
 
 
@@ -141,11 +144,15 @@ async def test_new_address_needs_new_token(hass, setup_search):
         result["flow_id"],
         {
             "visual_search": True,
-            "search_url": "https://different.example.org",
+            "search_external": True,
             "hide_timer": True,
             "require_admin": True,
             "verify_tls": False,
         },
+    )
+    assert result["step_id"] == "external"
+    result = await flow.async_configure(
+        result["flow_id"], {"search_url": "https://different.example.org"}
     )
     assert result["errors"]["base"] == "invalid_search"
 
@@ -157,3 +164,67 @@ async def test_endpoint_validation():
     assert not valid_endpoint("https://example.org", "short")
     assert not valid_endpoint("https://user:pass@example.org", TOKEN)
     assert not valid_endpoint("https://example.org/redirect", TOKEN)
+
+
+async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_search):
+    setup_search.data.search.post = AsyncMock(return_value={"cloud_configured": True})
+    client = await hass_ws_client(hass)
+    cmd = {"type": f"{DOMAIN}/search_settings"}
+    await client.send_json_auto_id(cmd)
+    reply = await client.receive_json()
+    assert TOKEN not in str(reply)
+    assert reply["result"]["search_external"]
+    assert reply["result"]["cloud_configured"]
+    settings = {"visual_search": True, "search_external": False, "search_cloudflare": False}
+    with patch("custom_components.reolink_stamina.search_settings._pair", return_value="b" * 64):
+        await client.send_json_auto_id({**cmd, "settings": settings})
+        reply = await client.receive_json()
+    assert reply["result"] == settings
+    await hass.async_block_till_done()
+    saved = setup_search.entry.options
+    assert saved["search_url"] == "http://local-stamina-search:8099"
+    assert saved["search_token"] == "b" * 64
+    assert saved["require_admin"] is False
+
+
+async def test_local_config_no_address(hass, setup_search):
+    flow = hass.config_entries.options
+    step = await flow.async_init(setup_search.entry.entry_id)
+    assert "search_url" not in step["data_schema"].schema
+    assert "search_token" not in step["data_schema"].schema
+    fields = dict(
+        visual_search=True,
+        search_external=False,
+        hide_timer=True,
+        require_admin=True,
+        verify_tls=False,
+    )
+    result = await flow.async_configure(step["flow_id"], fields)
+    assert result["errors"]["base"] == "missing_search_app"
+    with patch("custom_components.reolink_stamina.search_settings._pair", return_value=TOKEN):
+        result = await flow.async_configure(step["flow_id"], fields)
+    assert result["step_id"] == "player"
+
+
+async def test_pair_starts_installed_app_once():
+    from homeassistant.components.hassio import AddonState
+
+    from custom_components.reolink_stamina.search_settings import search_options
+
+    hass = SimpleNamespace(config=SimpleNamespace(components={"hassio"}))
+    app = AsyncMock()
+    info = SimpleNamespace(state=AddonState.NOT_RUNNING, options={"retention_days": 3})
+    app.async_get_addon_info.return_value = info
+    with patch("homeassistant.components.hassio.AddonManager", return_value=app):
+        fields = {"visual_search": True}
+        saved = await search_options(hass, {}, fields)
+        token = saved["search_token"]
+        assert len(token) == 64
+        app.async_set_addon_options.assert_awaited_once_with(
+            {"retention_days": 3, "search_token": token}
+        )
+        info.state = AddonState.RUNNING
+        info.options["search_token"] = token
+        assert await search_options(hass, saved, fields) == saved
+    app.async_start_addon.assert_awaited_once()
+    app.async_restart_addon.assert_not_called()

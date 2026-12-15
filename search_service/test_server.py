@@ -63,6 +63,16 @@ class SearchTest(TestCase):
             "/search", json={"query": "red", "windows": windows, "verify": verify}
         ).json()
 
+    def test_status(self):
+        """Only the paired client can check whether Cloudflare is configured."""
+        self.vision.cloud_configured = True
+        resp = self.client.post("/status", json={})
+        self.assertEqual(resp.json(), {"cloud_configured": True})
+        self.assertEqual(
+            self.client.post("/status", headers={"Authorization": ""}).status_code, 401
+        )
+        self.vision.describe.assert_not_called()
+
     def test_invalid(self):
         """Require real credentials and reject oversized or malformed input without echoing it."""
         with patch.dict(os.environ, STAMINA_SEARCH_TOKEN="short"), self.assertRaises(ValueError):

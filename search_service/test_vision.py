@@ -156,3 +156,11 @@ class TestVision(TestCase):
             self.post.side_effect = [response, _response({"response": "partial", "done": False})]
             service = self.config(**_FREE, **_LOCAL)
             self.assertEqual(service.describe("cat", b"abc"), ("", "clip"))
+
+    def test_local_only_request(self):
+        """A local-only check cannot spend quota or send the image to Cloudflare."""
+        self.post.return_value = _response({"response": "cat"})
+        service = self.config(**_FREE, **_LOCAL)
+        self.assertEqual(service.describe("cat", b"abc", False), ("cat", "ollama"))
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[0], "http://ollama:11434/api/generate")
