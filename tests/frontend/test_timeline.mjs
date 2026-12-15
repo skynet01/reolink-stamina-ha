@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, placeTags, readZoom,
-  recordingAt, rulerRow, saveZoom, timeAt,
+  cameraLanes, recordingAt, rulerRow, saveZoom, timeAt, timelineClocks,
 } from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
 import { PlaybackSource } from "../../custom_components/reolink_stamina/frontend/playback/source.js";
@@ -15,6 +15,25 @@ const next = {
 };
 const other = { ...row, channel: 1, id: "other", triggers: ["timer"] };
 const events = [row, other, next, { ...row, entry_id: "other", id: "another" }];
+const lanes = cameraLanes({
+  events, allRecordings: true,
+  usableDevices: [
+    { entry_id: "nvr", cameras: [1, 2, 0, 3].map((channel) => ({ channel })) },
+    { entry_id: "other", cameras: [{ channel: 0 }] },
+  ],
+  cameraKey: (entry, channel) => entry + "|" + channel,
+  isCameraSelected: (_, channel) => channel !== 2,
+});
+assert.deepEqual(lanes.map((lane) => lane.key), ["nvr|1", "nvr|0", "nvr|3", "other|0"]);
+assert.deepEqual(lanes.map((lane) => lane.rows.length), [1, 2, 0, 1]);
+assert.deepEqual(lanes.map((lane) => lane.blocks.length), [1, 1, 0, 1]);
+assert.deepEqual(lanes.map((lane) => lane.hits.length), [0, 1, 0, 0]);
+const evening = new Date(2026, 11, 12, 22, 38, 19);
+const us = timelineClocks({ language: "en-US", time_format: "language" });
+assert.match(us.clock.format(evening), /^10:38\sPM$/);
+assert.match(us.seconds.format(evening), /^10:38:19\sPM$/);
+assert.equal(timelineClocks({ language: "en-US", time_format: "24" }).clock.format(evening), "22:38");
+assert.match(timelineClocks({ language: "en-GB", time_format: "am_pm" }).clock.format(evening), /^10:38\spm$/i);
 const track = cameraTrack(events, row);
 assert.deepEqual(track.map((item) => item.row.id), ["next", "first"]);
 const boundary = Date.parse(row.end);

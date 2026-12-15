@@ -1,5 +1,16 @@
 import { sortTriggers, triggerMeta } from "./format.js";
 
+export function timelineClocks({ language, time_format: format } = {}) {
+  const locale = format === "system" ? undefined : language;
+  const options = { hour: "numeric", minute: "2-digit" };
+  if (format === "am_pm" || format === "24") options.hourCycle = format === "am_pm" ? "h12" : "h23";
+  return {
+    clock: new Intl.DateTimeFormat(locale, options),
+    seconds: new Intl.DateTimeFormat(locale, { ...options, second: "2-digit" }),
+    date: new Intl.DateTimeFormat(language, { month: "short", day: "numeric" }),
+  };
+}
+
 // All arithmetic uses instants. A recorder can change UTC offset within one day.
 export function cameraTrack(events, selected) {
   return events
@@ -7,6 +18,27 @@ export function cameraTrack(events, selected) {
     .map((row) => ({ row, start: Date.parse(row.start), end: Date.parse(row.end) }))
     .filter(({ start, end }) => end > start)
     .sort((a, b) => b.start - a.start);
+}
+
+/** Match the picker order, including selected cameras with no footage in this range. */
+export function cameraLanes(store) {
+  const groups = new Map();
+  for (const row of store.events) {
+    const key = store.cameraKey(row.entry_id, row.channel);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const lanes = [];
+  for (const device of store.usableDevices) {
+    const entry = device.entry_id;
+    for (const camera of device.cameras) {
+      if (!store.isCameraSelected(entry, camera.channel)) continue;
+      const key = store.cameraKey(entry, camera.channel);
+      const rows = cameraTrack(groups.get(key) || [], { entry_id: entry, channel: camera.channel });
+      lanes.push({ key, name: camera.name, rows, blocks: coverage(rows, store.allRecordings), hits: detectionHits(rows) });
+    }
+  }
+  return lanes;
 }
 
 export function recordingAt(track, time) {

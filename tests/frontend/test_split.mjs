@@ -17,6 +17,7 @@ import {
   PLAYER_MIN,
   SPLIT_MIN_WIDTH,
   clampPlayerWidth,
+  dockWidth,
   openingPlayerWidth,
   splitFits,
   sharedWidth,
@@ -59,6 +60,11 @@ test("it floats on a phone and on a portrait window, and is nowhere when closed"
 
 test("the docked timeline stays a narrow column", () => {
   assert.equal(TIMELINE_WIDTH, 160);
+  assert.equal(dockWidth(null, 1400), 160);
+  assert.equal(dockWidth(500, 1400), 320);
+  assert.equal(dockWidth(320, 940), 940 - GUTTER - LIST_MIN - PLAYER_MIN);
+  assert.equal(sharedWidth(1400, 800, true, 272), 1400 - GUTTER - 272);
+  assert.equal(sharedWidth(1400, 800, false, 272), 1400 - GUTTER);
 });
 
 test("only a docked timeline takes width from the list and player", () => {

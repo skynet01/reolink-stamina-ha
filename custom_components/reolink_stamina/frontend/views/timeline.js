@@ -3,35 +3,23 @@ import { SHARED } from "../theme.js";
 import { triggerMeta } from "../format.js";
 import {
   ZOOM_MINUTES,
-  cameraTrack,
-  coverage,
-  detectionHits,
+  cameraLanes,
   hitSeek,
   layoutTags,
   readZoom,
   recordingAt,
   saveZoom,
   timeAt,
+  timelineClocks,
 } from "../timeline.js";
 
 const MINUTE = 60000;
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
-const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const seconds = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
-});
 const SVG = "http://www.w3.org/2000/svg";
 
-/*
- * The column, left to right, on one 6px gutter: the clock (6–40), the playhead's stamp over
- * it, the bar (56–68), the connectors (68–74), then the icons and their own times (74–).
- * The numbers are here because the layout and the arithmetic that decides how much of a
- * time fits have to agree.
- */
 const GUTTER = 6;
-const BAR = 56;
+const BAR = 70;
 const BAR_WIDTH = 12;
-const ICONS = 74;
+const ICONS = BAR + BAR_WIDTH + 4;
 const CHIP = 22;
 const CHIP_STEP = CHIP + 2;
 /** One character of the 11px monospace the times are set in, rounded up. */
@@ -43,15 +31,15 @@ const styles = `
 :host([hidden]) { display:none; }
 header { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
   padding:2px 2px 0 ${GUTTER}px; border-bottom:1px solid var(--rv-line); }
-select { min-width:0; height:32px; padding:0; color:inherit; background:var(--rv-surface); border:0;
-  font:inherit; font-weight:600; text-overflow:ellipsis; }
+.cameras { min-width:0; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tools { grid-column:1 / -1; display:flex; align-items:center; gap:0; padding-bottom:2px; }
 .day { flex:1; min-width:0; font-size:12px; color:var(--rv-text-dim); white-space:nowrap;
   overflow:hidden; text-overflow:ellipsis; }
 .scale { font:11px ui-monospace,monospace; color:var(--rv-text-dim); min-width:4ch; text-align:center; }
-.track { flex:1; min-height:0; position:relative; overflow:hidden; touch-action:none;
+.track { flex:1; min-height:0; position:relative; overflow:clip; touch-action:none;
   cursor:grab; user-select:none; font:11px ui-monospace,monospace; }
+.ruler { position:absolute; inset:0; z-index:1; }
 .track:active { cursor:grabbing; }
 .tick,.segment,.needle,.tag,.pop,.leaders { position:absolute; }
 .tick { left:0; right:0; border-top:1px solid var(--rv-line); }
@@ -61,6 +49,23 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .segment { left:${BAR}px; width:${BAR_WIDTH}px; border-radius:3px;
   background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
 .segment.active { background:var(--rv-accent); }
+.rail { position:absolute; top:-50%; height:200%; }
+.rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
+  transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
+.rail:hover { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
+.rail:hover::before { background:var(--rv-accent); }
+.rail:hover .segment { background:var(--rv-accent); }
+.ruler:has(.rail:hover) .rail:not(:hover) { opacity:.45; }
+.ruler.multi .tick { pointer-events:none; }
+.ruler.multi .tick::before { display:none; }
+.ruler.multi .tick span { z-index:1; padding:1px 3px; font-size:10px; border-radius:3px;
+  background:color-mix(in srgb,var(--rv-surface) 86%,transparent); }
+.ruler.multi:has(.rail:hover) .tick span { opacity:.38; }
+.camera-tip { position:absolute; z-index:3; pointer-events:none; width:max-content;
+  max-width:calc(100% - 10px); box-sizing:border-box; overflow-wrap:anywhere;
+  padding:4px 7px; border-radius:var(--rv-radius-sm); border:1px solid var(--rv-line);
+  background:var(--rv-surface-raised); color:var(--rv-text); box-shadow:var(--rv-shadow);
+  font:600 12px system-ui,sans-serif; }
 .leaders { inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; }
 .leaders line { stroke:var(--tone); stroke-width:1.5; stroke-linecap:round; }
 .leaders .notch { stroke-width:1; opacity:.9; }
@@ -76,10 +81,17 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   box-sizing:border-box; border-radius:7px; font:600 9px/13px system-ui,sans-serif; text-align:center;
   color:var(--rv-surface); background:color-mix(in srgb,var(--chip-tone) 82%,var(--rv-text)); }
 .tag time { margin-left:2px; padding:0 1px; background:var(--rv-surface); color:var(--rv-text); white-space:nowrap; }
-.tag.approx time { color:var(--rv-text-dim); font-style:italic; }
+.tag.lane { justify-content:center; transform:translateX(-50%); }
+.tag.lane .chip { flex:none; pointer-events:none; transform:scale(var(--fit)); transition:transform 120ms ease; }
+.tag.lane:is(:hover,:focus-visible,[aria-expanded="true"]) { z-index:3; }
+.tag.lane:not(.dot):is(:hover,:focus-visible,[aria-expanded="true"]) .chip { transform:scale(1.15); }
+.tag.dot { height:12px; margin-top:5px; }
+.tag.dot .chip { width:var(--thickness); height:var(--thickness); background:currentColor; border:none;
+  box-shadow:0 0 0 1px var(--rv-surface); outline:none; transform:none; }
+@media (prefers-reduced-motion: reduce) { .tag.lane .chip { transition:none; } }
 .tag:hover .chip, .tag[aria-expanded="true"] .chip { box-shadow:inset 0 0 0 1.5px currentColor; }
-.needle { top:50%; left:0; right:0; z-index:1; border-top:2px solid #dc3131; pointer-events:none; }
-.needle span { position:absolute; transform:translateY(-50%); padding:2px 3px; background:#c62828;
+.needle { top:50%; left:0; right:0; z-index:2; border-top:1px solid #dc3131; pointer-events:none; }
+.needle span { position:absolute; white-space:nowrap; transform:translateY(-50%); padding:2px 3px; background:#c62828;
   color:white; border-radius:4px; text-align:center; font-size:10px; }
 .needle span[data-gap]::after { content:"Gap"; display:block; }
 .pop { z-index:3; left:4px; right:4px; max-width:240px; box-sizing:border-box; padding:4px;
@@ -87,6 +99,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   background:var(--rv-surface-raised); border:1px solid var(--rv-line); border-radius:var(--rv-radius-sm);
   box-shadow:var(--rv-shadow); cursor:default; font:12px system-ui,sans-serif; }
 .pop[hidden] { display:none; }
+.pop strong { display:block; padding:2px 4px; overflow-wrap:anywhere; }
 .hit { display:grid; grid-template-columns:18px minmax(0,1fr) auto; align-items:center; gap:6px;
   width:100%; min-height:28px; padding:0 4px; color:inherit; background:none; border:0;
   border-radius:6px; font:inherit; text-align:left; cursor:pointer; }
@@ -99,6 +112,11 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .hit.approx time, .note { color:var(--rv-text-dim); }
 .note { padding:2px 4px; font-size:11px; }
 .note { border-top:1px solid var(--rv-line); margin-top:2px; padding-top:4px; }
+@container (max-width: 215px) {
+  .hit { grid-template-columns:18px minmax(0,1fr); gap:1px 6px; padding-block:4px; }
+  .hit .chip { grid-row:span 2; }
+  .hit time { grid-column:2; }
+}
 @media (pointer: coarse) { .hit { min-height:34px; } }
 footer { display:flex; justify-content:space-between; align-items:center; padding:0 2px;
   border-top:1px solid var(--rv-line); font-size:12px; }
@@ -106,7 +124,7 @@ footer button { color:var(--rv-accent); padding:8px 4px; white-space:nowrap; }
 /* Wide enough for one row: the bottom sheet on a phone held upright. */
 @container (min-width: 320px) {
   header { display:flex; gap:4px; padding-bottom:2px; }
-  header select { flex:0 1 auto; max-width:50%; }
+  header .cameras { flex:0 1 auto; max-width:50%; }
   .tools { flex:1; order:1; padding:0; }
   .day { text-align:right; padding-right:4px; }
   header .close { order:2; }
@@ -120,20 +138,17 @@ class RecordingTimeline extends HTMLElement {
     adoptStyles(this.shadowRoot, SHARED + styles);
     this._zoom = readZoom();
     this._rows = [];
-    this._blocks = [];
-    this._camera = el("select", { "aria-label": "Timeline camera", onchange: () => {
-      const row = this._cameras.get(this._camera.value);
-      if (row) this._select(row, null);
-    } });
+    this._lanes = [];
+    this._camera = el("span", { class: "cameras" });
     const zoom = (delta, title, name) => el("button", {
       class: "icon-btn zoom", title, "aria-label": title,
       onclick: () => this._changeZoom(delta),
     }, icon(name));
     this._in = zoom(-1, "Zoom in", "mdi:magnify-plus-outline");
     this._out = zoom(1, "Zoom out", "mdi:magnify-minus-outline");
-    this._layer = el("div");
+    this._layer = el("div", { class: "ruler" });
     this._stamp = el("span");
-    this._hits = [];
+    this._tip = el("div", { class: "camera-tip", role: "tooltip", hidden: true });
     this._tags = new Map();
     this._pop = el("div", { class: "pop", role: "group", "aria-label": "Detection times", hidden: true,
       onfocusout: (e) => this._blurred(e) });
@@ -142,12 +157,15 @@ class RecordingTimeline extends HTMLElement {
       "aria-label": "Recording time",
       onpointerdown: (e) => this._down(e),
       onpointerover: (e) => this._hover(e),
-      onpointerleave: () => this._pinned || this._closeSoon(),
+      onpointerleave: () => {
+        this._tip.hidden = true;
+        if (!this._pinned) this._closeSoon();
+      },
       onpointermove: (e) => this._move(e),
       onpointerup: (e) => this._up(e),
       onpointercancel: () => this._follow(),
       onkeydown: (e) => this._key(e),
-    }, this._layer, el("div", { class: "needle" }, this._stamp), this._pop);
+    }, this._layer, el("div", { class: "needle" }, this._stamp), this._tip, this._pop);
     this._track.addEventListener("wheel", (e) => {
       // The popover scrolls its own list; the ruler stays where it is.
       if (e.target.closest?.(".pop")) return;
@@ -200,15 +218,22 @@ class RecordingTimeline extends HTMLElement {
   }
 
   /** `row` places the ruler; `playingId` is the selection, which may be nothing at all. */
-  update(store, row, playingId) {
+  update(store, row, playingId, locale, pending) {
+    if (!this._clocks || this._locale !== locale) {
+      this._locale = locale;
+      this._clocks = timelineClocks(locale);
+      this._closePop();
+    }
     if (!row) {
+      this._tip.hidden = true;
       this._cancel();
       this._selected = null;
       this._playingId = null;
       this._rows = [];
-      this._blocks = [];
-      this._hits = [];
+      this._lanes = [];
+      this._lane = this._current = null;
       this._closePop();
+      this._tags.clear();
       this._camera.replaceChildren();
       this._camera.title = "";
       this._stamp.removeAttribute("data-gap");
@@ -218,23 +243,23 @@ class RecordingTimeline extends HTMLElement {
       this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
       return;
     }
-    this._cameras = new Map();
-    for (const event of store.events) {
-      const key = store.cameraKey(event.entry_id, event.channel);
-      if (event.playable && !this._cameras.has(key)) this._cameras.set(key, event);
-    }
-    this._camera.replaceChildren(...Array.from(this._cameras, ([value, event]) =>
-      el("option", { value, text: event.camera, selected: event.channel === row.channel && event.entry_id === row.entry_id })
-    ));
-    this._camera.title = row.camera;
-    this._rows = cameraTrack(store.events, row);
+    this._lanes = cameraLanes(store);
+    const key = store.cameraKey(row.entry_id, row.channel);
+    this._current = this._lanes.find((lane) => lane.key === key);
+    if (!this._current) return this.update(store, null, null, locale);
+    this._rows = this._current.rows;
     this._continuous = store.allRecordings;
-    this._blocks = coverage(this._rows, this._continuous);
-    this._hits = detectionHits(this._rows);
+    this._camera.textContent = this._lanes.length > 1 ? `${this._lanes.length} cameras` : row.camera;
+    this._camera.title = this._lanes.map((lane) => lane.name).join(", ");
     this._track.inert = !this._rows.length;
-    if (this._selected?.id !== row.id) {
+    this._first = Math.min(...this._lanes.map((lane) => lane.rows.at(-1)?.start ?? Infinity));
+    this._last = Math.max(...this._lanes.map((lane) => lane.blocks.reduce((end, b) => Math.max(end, b.end), -Infinity)));
+    this._lane = this._lanes.find((lane) => lane.key === this._lane?.key) || this._current;
+    const seek = pending?.id === row.id ? pending.seek : null;
+    if (this._selected?.id !== row.id || seek != null) {
       this._cancel();
-      this._center = this._playing = Date.parse(row.start);
+      this._lane = this._current;
+      this._center = this._playing = Date.parse(row.start) + (seek ?? 0) * 1000;
     }
     this._selected = row;
     this._playingId = playingId;
@@ -274,14 +299,17 @@ class RecordingTimeline extends HTMLElement {
 
   _cancel() {
     clearTimeout(this._timer);
+    cancelAnimationFrame(this._frame);
+    this._frame = null;
     this._drag = null;
     this._browsing = false;
   }
 
   _follow() {
     this._cancel();
+    this._lane = this._current;
     this._center = this._playing;
-    this._draw();
+    this._slide();
   }
 
   _down(e) {
@@ -290,6 +318,8 @@ class RecordingTimeline extends HTMLElement {
     if (e.button !== 0 || !e.isPrimary || e.target.closest("button, .pop")) return;
     this._cancel();
     this._browsing = true;
+    const x = e.clientX - this._track.getBoundingClientRect().left;
+    this._lane = this._lanes.find((lane) => Math.abs(lane.x - x) <= this._pitch / 2) || this._current;
     this._track.setPointerCapture(e.pointerId);
     this._drag = { id: e.pointerId, y: e.clientY, center: this._center };
   }
@@ -300,15 +330,27 @@ class RecordingTimeline extends HTMLElement {
       return;
     }
     if (this._drag?.id !== e.pointerId) return;
-    this._pan(this._drag.center + (e.clientY - this._drag.y) * this._scale);
+    const dy = e.clientY - this._drag.y;
+    if (!this._drag.moved && Math.abs(dy) < 4) return;
+    this._drag.moved = true;
+    this._center = this._clamp(this._drag.center + dy * this._scale);
+    this._frame ??= requestAnimationFrame(() => {
+      this._frame = null;
+      this._slide();
+    });
   }
 
   _up(e) {
     if (this._drag?.id !== e.pointerId) return;
-    if (Math.abs(e.clientY - this._drag.y) < 4) {
+    if (!this._drag.moved && Math.abs(e.clientY - this._drag.y) < 4) {
       const box = this._track.getBoundingClientRect();
       this._pan(timeAt(this._drag.center, e.clientY - box.top - box.height / 2, this._scale));
-    } else this._move(e);
+    } else {
+      this._move(e);
+      cancelAnimationFrame(this._frame);
+      this._frame = null;
+      this._slide();
+    }
     this._drag = null;
     this._commit();
   }
@@ -318,16 +360,28 @@ class RecordingTimeline extends HTMLElement {
     const step = e.shiftKey ? MINUTE : 1000;
     const target = {
       ArrowUp: this._center + step, ArrowDown: this._center - step,
-      Home: this._rows.at(-1).start, End: this._rows[0].end - 1000,
+      Home: this._first, End: this._last - 1000,
     }[e.key];
     if (target === undefined) return;
     e.preventDefault();
     this._browse(target);
   }
 
+  _clamp(time) {
+    return Math.max(this._first, Math.min(this._last - 1, time));
+  }
+
   _pan(time) {
-    this._center = Math.max(this._rows.at(-1).start, Math.min(this._rows[0].end - 1, time));
-    this._draw();
+    this._center = this._clamp(time);
+    this._slide();
+  }
+
+  // Translate the buffered ruler between paints. Only the fixed needle needs fresh text.
+  _slide() {
+    const delta = (this._center - this._origin) / this._scale;
+    if (!Number.isFinite(delta) || Math.abs(delta) >= this._buffer || this._popKey) return this._draw();
+    this._layer.style.transform = `translate3d(0,${delta}px,0)`;
+    this._updateStamp();
   }
 
   _browse(time) {
@@ -338,40 +392,40 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _commit() {
-    const hit = recordingAt(this._rows, this._center);
+    const hit = recordingAt(this._lane.rows, this._center);
     // Leave the ruler in a gap until the user moves it or returns to playback.
     if (hit) this._select(hit.row, Math.floor((this._center - hit.start) / 1000));
   }
 
   _select(row, seek) {
     this._cancel();
-    if (row.id !== this._selected?.id) this._selected = null;
+    // Ignore the previous stream's last position until the panel applies this seek.
+    if (seek != null || row.id !== this._selected?.id) this._selected = null;
     this.dispatchEvent(new CustomEvent("timeline-seek", { detail: { row, seek } }));
   }
 
   /** One tag: its icons, how many instants it holds, and as much of its time as fits. */
   _tag(tag, key, width) {
-    const { kinds, hits, exact, hit: lead } = tag;
-    const icons = kinds.length > 3 ? kinds.slice(0, 2) : kinds;
-    const extra = kinds.length - icons.length;
+    const { kinds, hits, hit: lead } = tag;
+    const dot = this._lanes.length > 1 && this._pitch < 18;
+    const multi = this._lanes.length > 1;
+    const icons = multi ? kinds.slice(0, 1) : kinds.length > 3 ? kinds.slice(0, 2) : kinds;
+    const extra = multi ? 0 : kinds.length - icons.length;
     const room = width - GUTTER - ICONS - (icons.length + (extra ? 1 : 0)) * CHIP_STEP - 2;
-    // The time shown is the one a click plays; the badge says there are others. Where that
-    // time is only the recording's start, it says so rather than pass for a detection's.
-    const options = lead.exact
-      ? [seconds.format(lead.time), clock.format(lead.time)]
-      : [`Start ${seconds.format(lead.time)}`, `Start ${clock.format(lead.time)}`, "Start"];
+    const options = !multi && lead.exact
+      ? [this._clocks.seconds.format(lead.time), this._clocks.clock.format(lead.time)] : [];
     const text = options.find((option) => option.length * CH <= room) || "";
     const describe = (hit) => hit.exact
-      ? `${triggerMeta(hit.kind).label} at ${seconds.format(hit.time)}`
-      : `${triggerMeta(hit.kind).label}, time not known, recording start ${seconds.format(hit.time)}`;
-    const label = hits.slice().reverse().map(describe).join("; ");
+      ? `${triggerMeta(hit.kind).label} at ${this._clocks.seconds.format(hit.time)}`
+      : `${triggerMeta(hit.kind).label}, time not known, recording start ${this._clocks.seconds.format(hit.time)}`;
+    const label = lead.row.camera + ", " + hits.slice().reverse().map(describe).join("; ");
     const chips = icons.map((kind) => el("span", { class: "chip", dataset: { tone: triggerMeta(kind).tone } },
-      icon(triggerMeta(kind).icon)));
-    if (hits.length > 1) chips[0].append(el("span", { class: "count", text: String(hits.length), "aria-hidden": "true" }));
+      !dot && icon(triggerMeta(kind).icon)));
+    if (hits.length > 1 && !multi) chips[0].append(el("span", { class: "count", text: String(hits.length), "aria-hidden": "true" }));
     const active = hits.some((hit) => hit.row.id === this._playingId);
     return el("button", {
-      class: `tag${active ? " active" : ""}${lead.exact ? "" : " approx"}`,
-      style: { top: tag.top + "px" },
+      class: `tag${multi ? " lane" : ""}${dot ? " dot" : ""}${active ? " active" : ""}${lead.exact ? "" : " approx"}`,
+      style: { top: tag.top + "px", left: multi ? tag.x + "px" : "", width: multi ? Math.min(CHIP, this._pitch) + "px" : "" },
       dataset: { key, time: new Date(lead.time).toISOString(), count: hits.length, exact: lead.exact },
       "aria-label": label,
       "aria-expanded": this._popKey === key ? "true" : "false",
@@ -386,8 +440,7 @@ class RecordingTimeline extends HTMLElement {
     },
       ...chips,
       extra > 0 && el("span", { class: "chip more", text: "+" + extra }),
-      text && el("time", { datetime: new Date(lead.time).toISOString(), text,
-        title: lead.exact ? null : "Recording start" }));
+      text && el("time", { datetime: new Date(lead.time).toISOString(), text }));
   }
 
   _tagClick(e, key) {
@@ -408,13 +461,24 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _hover(e) {
-    if (e.pointerType !== "mouse") return;
+    if (this._drag || e.pointerType !== "mouse") return;
     // Closed on purpose, it stays closed until the mouse really moves. Redrawing the tags
     // under a resting pointer reports it as entering them again, every second of playback.
     const was = this._dismissed;
     if (was && Math.abs(e.clientX - was.x) <= 2 && Math.abs(e.clientY - was.y) <= 2) return;
     this._dismissed = null;
     this._pointerAt = { x: e.clientX, y: e.clientY };
+    const rail = e.target.closest(".rail");
+    this._tip.hidden = !rail || Boolean(this._popKey);
+    if (!this._tip.hidden) {
+      const box = this._track.getBoundingClientRect();
+      if (this._tip.textContent !== rail.dataset.name) this._tip.textContent = rail.dataset.name;
+      const y = e.clientY - box.top;
+      const h = this._tip.offsetHeight;
+      const x = Math.min(e.clientX - box.left + 10, box.width - this._tip.offsetWidth - 5);
+      this._tip.style.left = Math.max(5, x) + "px";
+      this._tip.style.top = (y > h + 14 ? y - h - 10 : y + 10) + "px";
+    }
     const tag = e.target.closest(".tag");
     if (tag) this._showPop(tag.dataset.key, false);
     else if (e.target.closest(".pop")) clearTimeout(this._popTimer);
@@ -429,6 +493,7 @@ class RecordingTimeline extends HTMLElement {
 
   /** Close it because the user said so: nothing but a real move or a deliberate focus reopens it. */
   _dismiss() {
+    this._tip.hidden = true;
     this._dismissed = this._pointerAt || { x: NaN, y: NaN };
     this._closePop();
   }
@@ -480,10 +545,11 @@ class RecordingTimeline extends HTMLElement {
         },
           el("span", { class: "chip", dataset: { tone: meta.tone } }, icon(meta.icon)),
           el("span", { text: meta.label }, !hit.exact && el("small", { text: "Recording start" })),
-          el("time", { datetime: new Date(hit.time).toISOString(), text: seconds.format(hit.time) }));
+          el("time", { datetime: new Date(hit.time).toISOString(), text: this._clocks.seconds.format(hit.time) }));
       });
       const note = !tag.exact && el("div", { class: "note", text: "Exact time not known, so shown at the recording's start." });
-      this._pop.replaceChildren(...rows, ...(note ? [note] : []));
+      const camera = this._lanes.length > 1 ? [el("strong", { text: tag.row.camera })] : [];
+      this._pop.replaceChildren(...camera, ...rows, ...(note ? [note] : []));
       this._pop.scrollTop = 0;
     }
     this._pinned = pinned;
@@ -492,7 +558,7 @@ class RecordingTimeline extends HTMLElement {
     document.addEventListener("pointerdown", this._outside, true);
     node.setAttribute("aria-expanded", "true");
     this._pop.hidden = false;
-    this._place(tag);
+    this._place({ top: tag.top + (this._center - this._origin) / this._scale });
   }
 
   /**
@@ -547,32 +613,75 @@ class RecordingTimeline extends HTMLElement {
     if (!this._selected || !this._rows.length) return;
     const height = this._track.clientHeight;
     if (!height) return;
-    const top = this._center + height / 2 * this._scale;
-    const bottom = this._center - height / 2 * this._scale;
-    const y = (time) => (top - time) / this._scale;
+    this._tip.hidden = true;
+    this._buffer = Math.ceil(height / 2);
+    this._origin = this._center;
+    this._layer.style.transform = "";
+    const top = this._center + (height / 2 + this._buffer) * this._scale;
+    const bottom = this._center - (height / 2 + this._buffer) * this._scale;
+    const y = (time) => (top - time) / this._scale - this._buffer;
     const tick = this._scale * 120;
     const nodes = [];
     const offset = new Date(this._center).getTimezoneOffset() * MINUTE;
     for (let t = Math.ceil((top - offset) / tick) * tick + offset; t >= bottom; t -= tick) {
       nodes.push(el("div", { class: "tick", style: { top: y(t) + "px" } },
-        el("span", { text: clock.format(t) })));
+        el("span", { text: this._clocks.clock.format(t) })));
     }
     // Events keep a hairline between them; continuous footage runs on unbroken.
     const inset = this._continuous ? 0 : 1;
-    const bar = (start, end, name) => {
+    const width = this._track.clientWidth;
+    const count = this._lanes.length;
+    const multi = count > 1;
+    this._layer.classList.toggle("multi", multi);
+    const left = multi ? 8 : BAR;
+    this._pitch = multi ? Math.min(CHIP, (width - 16) / count) : BAR_WIDTH;
+    const thickness = multi ? Math.min(4, this._pitch * 0.65) : BAR_WIDTH;
+    this._layer.style.setProperty("--thickness", thickness + "px");
+    this._layer.style.setProperty("--fit", this._pitch / (CHIP + 2));
+    const bar = (lane, start, end, name) => {
       if (end < bottom || start > top) return;
       const size = (end - start) / this._scale;
       const trim = size > 4 ? inset : 0;
-      nodes.push(el("div", { class: name,
-        style: { top: y(end) + trim + "px", height: Math.max(2, size - 2 * trim) + "px" } }));
+      lane.rail.append(el("div", { class: name,
+        style: { left: (this._pitch - thickness) / 2 + "px", width: thickness + "px",
+          top: y(end) + this._buffer + trim + "px", height: Math.max(2, size - 2 * trim) + "px" } }));
     };
-    for (const { start, end } of this._blocks) bar(start, end, "segment");
-    const playing = this._rows.find(({ row }) => row.id === this._playingId);
-    if (playing) bar(playing.start, playing.end, "segment active");
+    const tags = [];
+    for (const [i, lane] of this._lanes.entries()) {
+      lane.rail = el("div", { class: "rail", dataset: { name: lane.name },
+        style: { top: -this._buffer + "px", left: left + i * this._pitch + "px", width: this._pitch + "px" } });
+      nodes.push(lane.rail);
+      lane.x = left + (i + 0.5) * this._pitch;
+      for (const { start, end } of lane.blocks) bar(lane, start, end, "segment");
+      const playing = lane.rows.find(({ row }) => row.id === this._playingId);
+      if (playing) bar(lane, playing.start, playing.end, "segment active");
+      const groups = layoutTags(lane.hits, (t) => y(t) + this._buffer, {
+        size: CHIP, height: height + 2 * this._buffer,
+      });
+      for (const tag of groups) {
+        tag.top -= this._buffer;
+        tag.pos -= this._buffer;
+        tag.first -= this._buffer;
+        tag.last -= this._buffer;
+        tag.x = lane.x;
+        tags.push(tag);
+      }
+    }
+    if (!multi) nodes.push(this._leaders(tags, y));
+    const shown = new Map();
+    for (const tag of tags) {
+      const key = `${tag.hit.row.id}|${tag.hit.kind}|${tag.hit.time}`;
+      const node = this._tag(tag, key, width);
+      shown.set(key, { tag, node });
+      nodes.push(node);
+    }
+    this._tags = shown;
+    if (this._popKey && !shown.has(this._popKey)) this._closePop();
+    else if (this._popKey) this._showPop(this._popKey, this._pinned);
+    this._paint(nodes, shown);
+  }
 
-    // Each tag is centred on the instants it stands for and joined to them on the bar.
-    const width = this._track.clientWidth;
-    const tags = layoutTags(this._hits, y, { size: CHIP, height });
+  _leaders(tags, y) {
     const leaders = document.createElementNS(SVG, "svg");
     leaders.setAttribute("class", "leaders");
     leaders.setAttribute("aria-hidden", "true");
@@ -583,7 +692,6 @@ class RecordingTimeline extends HTMLElement {
       Object.entries({ x1, y1, x2, y2 }).forEach(([key, value]) => node.setAttribute(key, value));
       leaders.append(node);
     };
-    const shown = new Map();
     for (const tag of tags) {
       const tone = triggerMeta(tag.kinds[0]).tone;
       const approx = tag.exact ? "" : " approx";
@@ -594,15 +702,11 @@ class RecordingTimeline extends HTMLElement {
       if (tag.last - tag.first > 2) line("span" + approx, tone, BAR + BAR_WIDTH + 2, tag.first, BAR + BAR_WIDTH + 2, tag.last);
       line("leader" + approx, tone, BAR + BAR_WIDTH + (tag.last - tag.first > 2 ? 2 : 0), tag.pos, ICONS, mid);
 
-      const key = `${tag.hit.row.id}|${tag.hit.kind}|${tag.hit.time}`;
-      const node = this._tag(tag, key, width);
-      shown.set(key, { tag, node });
-      nodes.push(node);
     }
-    nodes.splice(nodes.length - tags.length, 0, leaders);
-    this._tags = shown;
-    if (this._popKey && !shown.has(this._popKey)) this._closePop();
-    else if (this._popKey) this._showPop(this._popKey, this._pinned);
+    return leaders;
+  }
+
+  _paint(nodes, shown) {
     // Redrawn every second while playing, so a focused tag hands its focus to its successor.
     const active = this.shadowRoot.activeElement;
     const focused = active?.matches(".tag:focus-visible") && active.dataset.key;
@@ -614,17 +718,22 @@ class RecordingTimeline extends HTMLElement {
     const minutes = ZOOM_MINUTES[this._zoom];
     this._scaleLabel.textContent = minutes < 60 ? `${minutes}m` : `${minutes / 60}h`;
     this._scaleLabel.title = `${minutes < 60 ? minutes + " minutes" : minutes / 60 + " hours"} between labels`;
-    const stamp = new Date(this._center).toTimeString().slice(0, 8);
-    const gap = !recordingAt(this._rows, this._center);
-    this._stamp.textContent = stamp;
-    this._stamp.toggleAttribute("data-gap", gap);
-    this._day.textContent = date.format(this._center);
-    this._track.setAttribute("aria-valuemin", this._rows.at(-1).start);
-    this._track.setAttribute("aria-valuemax", this._rows[0].end);
-    this._track.setAttribute("aria-valuenow", Math.min(this._center, this._rows[0].end));
-    this._track.setAttribute("aria-valuetext", this._day.textContent + " " + stamp + (gap ? ", gap" : ""));
     this._in.disabled = this._zoom === 0;
     this._out.disabled = this._zoom === ZOOM_MINUTES.length - 1;
+    this._updateStamp();
+  }
+
+  _updateStamp() {
+    if (!this._selected || !this._lane) return;
+    const stamp = this._clocks.seconds.format(this._center);
+    const gap = !recordingAt(this._lane.rows, this._center);
+    this._stamp.textContent = stamp;
+    this._stamp.toggleAttribute("data-gap", gap);
+    this._day.textContent = this._clocks.date.format(this._center);
+    this._track.setAttribute("aria-valuemin", this._first);
+    this._track.setAttribute("aria-valuemax", this._last);
+    this._track.setAttribute("aria-valuenow", Math.min(this._center, this._last));
+    this._track.setAttribute("aria-valuetext", this._day.textContent + " " + stamp + (gap ? ", gap" : ""));
   }
 }
 

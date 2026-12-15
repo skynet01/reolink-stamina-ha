@@ -22,6 +22,8 @@ import {
   readPlayerWidth,
   savePlayerWidth,
   TIMELINE_WIDTH,
+  TIMELINE_KEY,
+  dockWidth,
   sharedWidth,
   splitFits,
   timelinePlacement,
@@ -145,7 +147,7 @@ reolink-event-player { flex: 1 1 auto; min-width: 0; }
 /* A column of its own before the list, wherever there is room for all three. */
 .split { position: relative; }
 reolink-recording-timeline {
-  flex: 0 0 ${TIMELINE_WIDTH}px;
+  flex: 0 0 var(--rv-timeline-width, ${TIMELINE_WIDTH}px);
   box-sizing: border-box;
   border-right: 1px solid var(--rv-line);
 }
@@ -204,6 +206,8 @@ reolink-recording-timeline {
   /* A drag here is a drag, not the start of a scroll of the list behind it. */
   touch-action: none;
 }
+.timeline-grip { position:absolute; top:0; bottom:0; z-index:2;
+  left:calc(var(--rv-timeline-width) - 5px); width:${GUTTER}px; }
 .gutter[hidden] { display: none; }
 .gutter::before,
 .gutter::after {
@@ -253,6 +257,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._layoutSplit = false;
     /** The width the divider was dragged to, or null for the opening one. */
     this._playerWidth = readPlayerWidth();
+    this._timelineWidth = readPlayerWidth(TIMELINE_KEY);
     /** And the width that is actually applied, which is that one held inside the bounds. */
     this._appliedWidth = 0;
     this._onKeydown = (event) => {
@@ -499,9 +504,16 @@ class ReolinkStaminaPanel extends HTMLElement {
     });
 
     this._timeline = el("reolink-recording-timeline", { hidden: true });
+    this._timelineGrip = el("div", {
+      class: "gutter timeline-grip", role: "separator", tabindex: "0", hidden: true,
+      "aria-orientation": "vertical", "aria-label": "Resize the timeline",
+      onpointerdown: (event) => this._onGutterDown(event),
+      onkeydown: (event) => this._onGutterKey(event),
+      ondblclick: () => this._setTimelineWidth(null),
+    });
     const seekRecording = ({ detail: { row, seek } }) => {
-      this._store.selectEvent(row.id);
       this._pendingSeek = { id: row.id, seek };
+      this._store.selectEvent(row.id);
       this._list.focusEvent(row.id);
     };
     this._timeline.addEventListener("timeline-seek", seekRecording);
@@ -510,7 +522,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._player.addEventListener("playback-position", ({ detail }) => {
       this._timeline.position(detail.id, detail.seconds);
     });
-    this._split = el("div", { class: "split" }, this._timeline, this._list, this._gutter, this._playerPane);
+    this._split = el("div", { class: "split" }, this._timeline, this._timelineGrip, this._list, this._gutter, this._playerPane);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
@@ -588,13 +600,21 @@ class ReolinkStaminaPanel extends HTMLElement {
     if (placement) this.dataset.timeline = placement;
     else delete this.dataset.timeline;
     this._timeline.hidden = !placement;
+    this._timelineGrip.hidden = placement !== "docked";
+    if (placement === "docked") {
+      const width = dockWidth(this._timelineWidth, this._panelWidth);
+      this._split.style.setProperty("--rv-timeline-width", width + "px");
+      this._timelineGrip.setAttribute("aria-valuenow", width);
+      this._timelineGrip.setAttribute("aria-valuemin", TIMELINE_WIDTH);
+      this._timelineGrip.setAttribute("aria-valuemax", dockWidth(320, this._panelWidth));
+    }
     // The player's compact chrome is for when the sheet has taken half its screen.
     this._player.toggleAttribute("timeline", Boolean(placement) && !this._layoutSplit);
   }
 
   /** The space the list and player share. */
   get _sharedWidth() {
-    return sharedWidth(this._panelWidth, this._panelHeight, this._store?.timeline);
+    return sharedWidth(this._panelWidth, this._panelHeight, this._store?.timeline, this._timelineWidth);
   }
 
   /**
@@ -626,6 +646,13 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._applyPlayerWidth();
   }
 
+  _setTimelineWidth(width, { remember = true } = {}) {
+    this._timelineWidth = width === null ? null : dockWidth(width, this._panelWidth);
+    if (remember) savePlayerWidth(this._timelineWidth, TIMELINE_KEY);
+    this._syncTimeline();
+    this._applyPlayerWidth();
+  }
+
   /**
    * Drag the divider.
    *
@@ -635,42 +662,49 @@ class ReolinkStaminaPanel extends HTMLElement {
    * means that costs a mouse user no focus ring.
    */
   _onGutterDown(event) {
-    if (event.button > 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
+    const grip = event.currentTarget;
+    const timeline = grip === this._timelineGrip;
     const startX = event.clientX;
-    const startWidth = this._appliedWidth;
-    this._gutter.setPointerCapture(event.pointerId);
-    this._gutter.focus({ preventScroll: true });
-    this._gutter.toggleAttribute("dragging", true);
+    const startWidth = Number(grip.getAttribute("aria-valuenow"));
+    grip.setPointerCapture(event.pointerId);
+    grip.focus({ preventScroll: true });
+    grip.toggleAttribute("dragging", true);
     this.toggleAttribute("resizing", true);
 
     const move = (moved) => {
-      this._setPlayerWidth(startWidth - (moved.clientX - startX), { remember: false });
+      if (moved.pointerId !== event.pointerId) return;
+      const delta = moved.clientX - startX;
+      if (timeline) this._setTimelineWidth(startWidth + delta, { remember: false });
+      else this._setPlayerWidth(startWidth - delta, { remember: false });
     };
-    const done = () => {
-      this._gutter.removeEventListener("pointermove", move);
-      this._gutter.removeEventListener("pointerup", done);
-      this._gutter.removeEventListener("pointercancel", done);
-      this._gutter.removeAttribute("dragging");
+    const done = (end) => {
+      if (end.pointerId !== event.pointerId) return;
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("lostpointercapture", done);
+      grip.removeAttribute("dragging");
       this.removeAttribute("resizing");
-      savePlayerWidth(this._playerWidth);
+      if (timeline) savePlayerWidth(this._timelineWidth, TIMELINE_KEY);
+      else savePlayerWidth(this._playerWidth);
     };
-    this._gutter.addEventListener("pointermove", move);
-    this._gutter.addEventListener("pointerup", done);
-    this._gutter.addEventListener("pointercancel", done);
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("lostpointercapture", done);
   }
 
-  /** And move it from the keyboard, the way a separator is expected to. */
   _onGutterKey(event) {
-    const step = event.shiftKey ? 64 : 16;
-    let width;
-    if (event.key === "ArrowLeft") width = this._appliedWidth + step;
-    else if (event.key === "ArrowRight") width = this._appliedWidth - step;
-    else if (event.key === "Home") width = PLAYER_MIN;
-    else if (event.key === "End") width = this._sharedWidth; // clamped down to the ceiling
-    else return;
+    const grip = event.currentTarget;
+    const timeline = grip === this._timelineGrip;
+    const step = (event.shiftKey ? 64 : 16) * (timeline ? 1 : -1);
+    const current = Number(grip.getAttribute("aria-valuenow"));
+    const width = {
+      ArrowLeft: current - step, ArrowRight: current + step,
+      Home: Number(grip.getAttribute("aria-valuemin")), End: Number(grip.getAttribute("aria-valuemax")),
+    }[event.key];
+    if (width === undefined) return;
     event.preventDefault();
-    this._setPlayerWidth(width);
+    if (timeline) this._setTimelineWidth(width);
+    else this._setPlayerWidth(width);
   }
 
   /**
@@ -722,7 +756,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._playerPane.hidden = !selected;
     this._applyLayout();
     const ruler = store.timeline ? rulerRow(store.events, selected, this._timeline.row) : null;
-    this._timeline.update(store, ruler, selected?.id);
+    this._timeline.update(store, ruler, selected?.id, this._hass?.locale, this._pendingSeek);
     this._player.store = store;
     this._player.api = this._api;
     if (selected) {

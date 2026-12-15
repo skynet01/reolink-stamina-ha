@@ -37,6 +37,12 @@ export const SPLIT_MIN_WIDTH = 900;
 export const GUTTER = 9;
 /** The camera timeline's column when it is docked beside the list. */
 export const TIMELINE_WIDTH = 160;
+export const TIMELINE_KEY = "reolink_stamina.timeline_width";
+
+export function dockWidth(desired, width) {
+  const limit = Math.min(320, Math.floor(width - LIST_MIN - PLAYER_MIN - GUTTER));
+  return Math.max(TIMELINE_WIDTH, Math.min(Math.round(desired || TIMELINE_WIDTH), limit));
+}
 
 /** What the player opens at, before anyone has dragged anything. */
 const OPENING_SHARE = 0.46;
@@ -62,8 +68,8 @@ export function timelinePlacement(open, width, height) {
 }
 
 /** The space the list and player share: the panel, less the divider and any docked timeline. */
-export function sharedWidth(width, height, timelineOpen) {
-  const dock = timelinePlacement(timelineOpen, width, height) === "docked" ? TIMELINE_WIDTH : 0;
+export function sharedWidth(width, height, timelineOpen, desired) {
+  const dock = timelinePlacement(timelineOpen, width, height) === "docked" ? dockWidth(desired, width) : 0;
   return Math.max(0, width - GUTTER - dock);
 }
 
@@ -91,9 +97,9 @@ export function openingPlayerWidth(total) {
  * resizing the window takes the difference out of the list and leaves the picture the size
  * it was set to.
  */
-export function readPlayerWidth() {
+export function readPlayerWidth(key = WIDTH_KEY) {
   try {
-    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    const saved = Number(localStorage.getItem(key));
     return Number.isFinite(saved) && saved > 0 ? saved : null;
   } catch {
     return null;
@@ -101,10 +107,10 @@ export function readPlayerWidth() {
 }
 
 /** Remember a dragged width, or forget it again when the divider is reset. */
-export function savePlayerWidth(width) {
+export function savePlayerWidth(width, key = WIDTH_KEY) {
   try {
-    if (width === null) localStorage.removeItem(WIDTH_KEY);
-    else localStorage.setItem(WIDTH_KEY, String(Math.round(width)));
+    if (width === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(width)));
   } catch {
     // Private browsing or a full quota: the divider simply starts over next time.
   }
