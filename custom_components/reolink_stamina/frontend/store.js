@@ -124,9 +124,17 @@ export class StaminaStore extends EventTarget {
   }
 
   destroy() {
+    this._detached = true;
     this._generation += 1;
     if (this._resubscribeTimer) clearTimeout(this._resubscribeTimer);
     this._unsubscribe();
+  }
+
+  reconnect() {
+    if (!this._detached) return;
+    this._detached = false;
+    if (!this.loadingDevices) this._resubscribe();
+    this._emit({ events: false });
   }
 
   _unsubscribe() {
@@ -173,12 +181,12 @@ export class StaminaStore extends EventTarget {
   /** Just this one, whichever device it is on. */
   selectOnlyCamera(entryId, channel) {
     this.cameras = [{ entry_id: entryId, channel }];
-    this._switchCameras();
+    this._afterSelectionChange(true);
   }
 
   selectAllCameras() {
     this._selectAllCameras();
-    this._switchCameras();
+    this._afterSelectionChange(true);
   }
 
   get allCamerasSelected() {
@@ -189,23 +197,17 @@ export class StaminaStore extends EventTarget {
     );
   }
 
-  /**
-   * Change cameras in one step. Unlike ticking boxes there is nothing more to wait for, so
-   * the old cameras' rows go now and the old subscription is replaced without the debounce,
-   * during which its patches would have put them back.
-   */
-  _switchCameras() {
+  _afterSelectionChange(immediate = false) {
     for (const [key, bucket] of this.buckets) {
       if (!this.isCameraSelected(bucket.entry_id, bucket.channel)) this.buckets.delete(key);
     }
     this._eventsCache = null;
     // A clip that left the list must not reopen by itself when its camera returns.
-    if (!this.selectedEvent) this.selectedEventId = null;
+    if (this.selectedEventId && !this.selectedEvent) this.selectedEventId = null;
     this._persist();
-    clearTimeout(this._resubscribeTimer);
-    this._resubscribeTimer = null;
-    this._resubscribe();
-    this._emit();
+    if (immediate) this._resubscribe();
+    else this._scheduleResubscribe();
+    this._emit({ events: false });
   }
 
   toggleDevice(entryId) {
@@ -261,12 +263,6 @@ export class StaminaStore extends EventTarget {
     );
   }
 
-  _afterSelectionChange() {
-    this._persist();
-    this._emit();
-    this._scheduleResubscribe();
-  }
-
   completeSetup() {
     this.setupDone = true;
     this._persist();
@@ -283,19 +279,7 @@ export class StaminaStore extends EventTarget {
   // ----------------------------------------------------------------- date range
 
   setRangePreset(id) {
-    const preset = RANGE_PRESETS.find((item) => item.id === id);
-    if (!preset) return;
-    const today = new Date();
-    if (preset.single) {
-      const day = isoDate(addDays(today, -preset.days));
-      this.startDate = day;
-      this.endDate = day;
-    } else {
-      this.endDate = isoDate(today);
-      this.startDate = isoDate(addDays(today, -preset.days));
-    }
-    this.rangePreset = id;
-    this._afterRangeChange();
+    if (this.setRangePresetSilently(id)) this._afterRangeChange();
   }
 
   setSingleDay(isoValue) {
@@ -396,6 +380,8 @@ export class StaminaStore extends EventTarget {
   // --------------------------------------------------------------- subscriptions
 
   _scheduleResubscribe() {
+    // Reject old patches immediately, even during the checkbox/date debounce.
+    this._generation += 1;
     // Coalesce rapid selection changes into a single subscription.
     if (this._resubscribeTimer) clearTimeout(this._resubscribeTimer);
     this._resubscribeTimer = setTimeout(() => {
@@ -405,6 +391,9 @@ export class StaminaStore extends EventTarget {
   }
 
   async _resubscribe({ force = false } = {}) {
+    clearTimeout(this._resubscribeTimer);
+    this._resubscribeTimer = null;
+    if (this._detached) return;
     this._generation += 1;
     const generation = this._generation;
     this._unsubscribe();
@@ -595,6 +584,7 @@ export class StaminaStore extends EventTarget {
       })
     );
 
+    if (this._relevanceKey !== key) return;
     this.relevance = found;
     this.relevanceEnabled = enabled;
     if (!enabled) this.unusualOnly = false;
@@ -653,7 +643,7 @@ export class StaminaStore extends EventTarget {
     } else {
       return;
     }
-    this._emit();
+    this._emit({ events: false });
   }
 
   // ---------------------------------------------------------------- derived data
@@ -709,7 +699,9 @@ export class StaminaStore extends EventTarget {
     if (this._byDay?.events === events) return this._byDay.groups;
     const groups = new Map();
     for (const event of events) {
-      const day = event.start.slice(0, 10);
+      // Row clocks use the browser zone. Grouping by recorder date can even reorder
+      // interleaved rows from two recorders on opposite sides of midnight.
+      const day = isoDate(new Date(event.start));
       if (!groups.has(day)) groups.set(day, []);
       groups.get(day).push(event);
     }
@@ -936,5 +928,6 @@ export class StaminaStore extends EventTarget {
       this.startDate = isoDate(addDays(today, -preset.days));
     }
     this.rangePreset = id;
+    return true;
   }
 }

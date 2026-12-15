@@ -280,6 +280,7 @@ class ReolinkStaminaPanel extends HTMLElement {
   }
 
   connectedCallback() {
+    this._store?.reconnect();
     this.addEventListener("keydown", this._onKeydown);
     this._watchSize();
   }
@@ -769,7 +770,7 @@ class ReolinkStaminaPanel extends HTMLElement {
 
   _doRender() {
     const store = this._store;
-    if (!store || !this._built) return;
+    if (!this.isConnected || !store || !this._built) return;
 
     // Swap between the setup view and the timeline.
     const showSetup = !store.setupDone;

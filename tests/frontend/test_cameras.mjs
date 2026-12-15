@@ -51,3 +51,27 @@ assert.deepEqual(asked.at(-1).targets, store.cameras);
 assert.equal(store.selectedEventId, "yard"); // still in view, so it keeps playing
 store.destroy();
 console.log("  ok camera selection");
+
+// A patch during the debounce must not restore the camera or date we just left.
+store.reconnect();
+const prior = asked.at(-1).listener;
+store.toggleCamera("b", 0);
+prior({ type: "patch", bucket: bucket("b", 0, "late") });
+assert.deepEqual(store.events, []);
+store.selectAllCameras();
+const oldRange = asked.at(-1).listener;
+store.setRangePreset("7d");
+oldRange({ type: "patch", bucket: bucket("a", 0, "old") });
+assert.deepEqual(store.events, []);
+store.destroy();
+
+// Closing while device discovery is pending must not leave a hidden subscription.
+const pending = new StaminaStore({ ...api, devices: async () => ({ devices: store.devices }) });
+const count = asked.length;
+const init = pending.init();
+pending.destroy();
+await init;
+assert.equal(asked.length, count);
+pending.reconnect();
+assert.equal(asked.length, count + 1);
+pending.destroy();

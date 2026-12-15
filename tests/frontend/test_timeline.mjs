@@ -248,3 +248,15 @@ for (const action of ["scrub", "disconnect"]) {
   await history;
   assert.deepEqual(seeks, action === "scrub" ? [150] : []);
 }
+
+const mixed = new StaminaStore({});
+mixed.allRecordings = true;
+mixed.buckets.set("mixed", { events: [
+  { id: "a", start: "2026-12-15T00:45:00+10:00" },
+  { id: "b", start: "2026-12-14T14:30:00Z" },
+  { id: "c", start: "2026-12-15T00:15:00+10:00" },
+] });
+assert.deepEqual(mixed.eventsByDay.flatMap(group => group.events), mixed.events);
+const groups = mixed.eventsByDay;
+mixed._onCalendarMessage({ type: "snapshot", cameras: [] });
+assert.equal(mixed.eventsByDay, groups);
