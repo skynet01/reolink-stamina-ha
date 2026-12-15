@@ -279,6 +279,14 @@ class _Index:
             w.start > w.end for w in request.windows
         ):
             raise HTTPException(400, "Invalid windows")
+        if not request.windows:
+            return {
+                "matches": [],
+                "indexed": 0,
+                "provider": "clip",
+                "judged": False,
+                "confident": 0,
+            }
         with self.encoding:
             text = self.model.text(request.query)
             query = text - self.model.neutral()
@@ -296,11 +304,16 @@ class _Index:
             # Judge each score against this query's scores on recent frames from every
             # camera, separately for whole frames and crops, which score higher on average.
             whole, crops = [], []
-            for vector, layout in db.execute(
-                "SELECT vector, layout FROM frames WHERE at >= ? ORDER BY at DESC LIMIT ?",
+            # Most searches include the recent frames we just scored. Reuse only the
+            # two scalar scores per frame, keeping this bounded by _POPULATION.
+            recent = {}
+            for camera, at, vector, layout in db.execute(
+                "SELECT camera, at, vector, layout FROM frames WHERE at >= ? "
+                "ORDER BY at DESC LIMIT ?",
                 (cutoff, _POPULATION),
             ):
                 full, crop = scores(_vectors(vector, layout))
+                recent[camera, at] = (full, crop)
                 whole.append(full)
                 if crop is not None:
                     crops.append(crop)
@@ -308,6 +321,8 @@ class _Index:
             judged = whole_scale.ready
             comparisons = 0
             for window in request.windows:
+                if window.end < cutoff:
+                    continue
                 rows = db.execute(
                     "SELECT at, vector, layout, kinds FROM frames "
                     "WHERE camera=? AND at BETWEEN ? AND ?",
@@ -318,7 +333,7 @@ class _Index:
                     comparisons += 1
                     if comparisons > 100_000:
                         raise HTTPException(413, "Narrow the search range")
-                    full, crop = scores(_vectors(vector, layout))
+                    full, crop = recent.get((window.camera, at)) or scores(_vectors(vector, layout))
                     z = whole_scale.z(full)
                     if crop is not None and crop_scale.ready:
                         z = max(z, crop_scale.z(crop))

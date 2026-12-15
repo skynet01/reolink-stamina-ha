@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 from starlette.testclient import TestClient
 
-from search_service.server import create_app
+from search_service.server import _vectors, create_app
 
 _TOKEN = "x" * 32
 _HEADERS = {"authorization": f"Bearer {_TOKEN}"}
@@ -111,6 +111,18 @@ class SearchTest(TestCase):
         for windows in ([_window(1, 0)], [_window(1, 2)] * 2, [_window(1, 2)] * 5001):
             result = self.client.post("/search", json={"query": "red", "windows": windows})
             self.assertEqual(result.status_code, 400)
+
+    def test_large_window_list_reuses_recent_scores(self):
+        """Score a frame once even when it belongs to both the sample and a window."""
+        self.assertEqual(self._search([])["indexed"], 0)
+        self.model.text.assert_not_called()
+        self._add(self.at)
+        windows = [_window(i, i) for i in range(self.at - 4999, self.at + 1)]
+        with patch("search_service.server._vectors", wraps=_vectors) as decode:
+            result = self._search(windows, query="猫")
+        self.assertEqual(result["indexed"], 1)
+        self.assertEqual(result["matches"][0]["at"], self.at)
+        decode.assert_called_once()
 
     def test_persistence_and_scope(self):
         """Choose the best frame per requested clip, enforce bounds and expire on restart."""
