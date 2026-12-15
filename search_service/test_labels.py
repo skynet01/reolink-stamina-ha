@@ -24,5 +24,7 @@ class QueryKindsTest(TestCase):
             "remote control car": set(),
             "rain at night": set(),
             "cartoon": set(),
+            "carácter": set(),
+            "猫, cat": {"animal"},
         }.items():
             self.assertEqual(query_kinds(query), kinds, query)

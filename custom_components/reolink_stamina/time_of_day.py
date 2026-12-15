@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from functools import lru_cache
+from itertools import pairwise
 import re
+import string
 from typing import Any
 
 # Local minutes since midnight. An end at or before its start wraps past midnight.
@@ -63,7 +66,9 @@ def _minutes(hour: str, minute: str | None, meridiem: str | None, other: str | N
 
 def parse_time_of_day(query: str) -> tuple[str, list[tuple[int, int]]]:
     """Return the query without its time phrases and the local ranges they name."""
-    text = query.lower()
+    # Only English keywords need folding. Unicode lowercasing can change string length
+    # (for example dotted capital I), shifting the slices into the original query.
+    text = query.translate(str.maketrans(string.ascii_uppercase, string.ascii_lowercase))
     ranges: list[tuple[int, int]] = []
     spans: list[tuple[int, int]] = []
     for match in _BETWEEN.finditer(text):
@@ -108,20 +113,33 @@ def parse_time_of_day(query: str) -> tuple[str, list[tuple[int, int]]]:
     return cleaned, ranges
 
 
+@lru_cache(maxsize=512)
 def _local_bounds(day: dt.date, start: int, end: int, zone: dt.tzinfo) -> list[tuple[int, int]]:
-    """Return half-open unix ranges for one local day's period, split at midnight."""
-
-    def at(minutes: int) -> int:
-        stamp = dt.datetime.combine(
-            day + dt.timedelta(days=minutes // 1440),
-            dt.time(minutes % 1440 // 60, minutes % 60),
-            zone,
-        )
-        return int(stamp.timestamp())
-
-    if end > start:
-        return [(at(start), at(end))]
-    return [(at(start), at(1440)), (at(0), at(end))]
+    """Intersect wall-clock ranges with each constant-offset part of the local day."""
+    midnight = dt.datetime.combine(day, dt.time(), zone)
+    first = int(midnight.timestamp())
+    stop = int((midnight + dt.timedelta(days=1)).timestamp())
+    # Mapping an ambiguous or missing wall time directly to a timestamp would lose
+    # the second occurrence in autumn or include a different hour in spring.
+    cuts = [first, stop]
+    if stop - first != 86400:
+        low, high = first, stop
+        offset = dt.datetime.fromtimestamp(first, zone).utcoffset()
+        while high - low > 1:
+            mid = (low + high) // 2
+            if dt.datetime.fromtimestamp(mid, zone).utcoffset() == offset:
+                low = mid
+            else:
+                high = mid
+        cuts.insert(1, high)
+    periods = [(start, end)] if end > start else [(start, 1440), (0, end)]
+    pieces = []
+    for low, high in pairwise(cuts):
+        local = dt.datetime.fromtimestamp(low, zone)
+        origin = low - (local.hour * 3600 + local.minute * 60 + local.second)
+        for begin, finish in periods:
+            pieces.append((max(low, origin + begin * 60), min(high, origin + finish * 60)))
+    return pieces
 
 
 def clip_window(
@@ -129,7 +147,7 @@ def clip_window(
 ) -> dict[str, Any] | None:
     """Keep the longest stretch of an inclusive window that falls inside a range."""
     first, last = window["start"], window["end"]
-    begin = dt.datetime.fromtimestamp(first, zone).date() - dt.timedelta(days=1)
+    begin = dt.datetime.fromtimestamp(first, zone).date()
     stop = dt.datetime.fromtimestamp(last, zone).date()
     pieces = []
     day = begin

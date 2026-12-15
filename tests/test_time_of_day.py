@@ -29,6 +29,7 @@ def _at(day: int, hour: int, minute: int = 0, month: int = 1) -> int:
     ("query", "cleaned", "ranges"),
     [
         ("cat in the morning", "cat", [(300, 720)]),
+        ("İstanbul at NIGHT by the gate", "İstanbul by the gate", [(1260, 300)]),
         ("Cat in the Late Afternoon", "Cat", [(900, 1080)]),
         ("white van at night", "white van", [(1260, 300)]),
         ("dog during the day", "dog", [(420, 1140)]),
@@ -66,6 +67,19 @@ def test_clip_merges_night_across_midnight_and_dst():
     window = {"id": "c:2", "camera": "c", "start": _at(7, 18, month=3), "end": _at(8, 9, month=3)}
     clipped = clip_window(window, [(1260, 300)], ZONE)
     assert clipped["end"] - clipped["start"] + 1 == 7 * 3600
+
+
+def test_clip_repeated_and_missing_hours():
+    first = _at(1, 1, 30, month=11)
+    for start in (first, first + 3600):
+        window = {"start": start, "end": start + 1199}
+        assert clip_window(window, [(90, 110)], ZONE) == window
+    window = {"start": _at(8, 1, month=3), "end": _at(8, 4, month=3)}
+    assert clip_window(window, [(130, 150)], ZONE) is None
+    assert clip_window(window, [(130, 210)], ZONE) == {
+        "start": _at(8, 3, month=3),
+        "end": _at(8, 3, 30, month=3) - 1,
+    }
 
 
 def test_filter_without_ranges_is_unchanged():

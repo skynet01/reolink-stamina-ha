@@ -35,5 +35,5 @@ KIND = re.compile(r"^[a-z][a-z_]{0,31}$")
 
 def query_kinds(query: str) -> frozenset[str]:
     """Return the detection kinds a query asks for, or nothing for a purely visual search."""
-    words = re.findall(r"[a-z]+", _TOY.sub(" ", query.lower()))
+    words = re.findall(r"\b[a-z]+\b", _TOY.sub(" ", query.lower()))
     return frozenset(kind for word in words if word in _LOOKUP for kind in _KINDS[_LOOKUP[word]])
