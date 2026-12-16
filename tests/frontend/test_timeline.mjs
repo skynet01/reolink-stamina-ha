@@ -372,3 +372,25 @@ assert.ok(Number.isFinite(timeline._center));
   assert.equal(store.selectedEventId, null);
   assert.equal(store.resumed, null);
 }
+
+// Crossing a neighboring lane on the way to a hit list keeps that list reachable.
+{
+  const anchor = { left: 120, top: 60, width: 20, height: 20 };
+  const tag = { hits: [{}, {}], hit: {} };
+  const view = Object.assign(Object.create(Timeline.prototype), {
+    _tags: new Map([["k", { tag, node: { getBoundingClientRect: () => anchor } }]]),
+    _popKey: "k", _pop: { getBoundingClientRect: () => ({ left: 200, right: 410, top: 45, bottom: 240 }) },
+    _showPop(key, pinned) { this._pinned = pinned; }, _play() { this.played = true; },
+  });
+  assert.ok(view._towardPop({clientX: 158, clientY: 115}));
+  assert.ok(!view._towardPop({clientX: 130, clientY: 115}));
+  view._tagClick({ pointerType: "mouse" }, "k");
+  assert.equal(view._pinned, true);
+  assert.ok(!view.played);
+  view._tagClick({ pointerType: "mouse" }, "k");
+  assert.ok(view.played);
+  tag.hits.pop();
+  view.played = view._pinned = false;
+  view._tagClick({ pointerType: "mouse" }, "k");
+  assert.ok(view.played);
+}

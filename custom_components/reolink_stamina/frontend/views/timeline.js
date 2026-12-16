@@ -865,7 +865,8 @@ class RecordingTimeline extends HTMLElement {
     if (!shown) return;
     // A finger has no hover: the first tap shows the times, the next plays.
     const touch = e.pointerType ? e.pointerType !== "mouse" : e.detail > 0 && this._pointer && this._pointer !== "mouse";
-    if (touch && !(this._pinned && this._popKey === key)) {
+    // A group is a menu. Let the user pin it before choosing a time.
+    if ((touch || shown.tag.hits.length > 1) && !(this._pinned && this._popKey === key)) {
       this._showPop(key, true);
       return;
     }
@@ -912,6 +913,17 @@ class RecordingTimeline extends HTMLElement {
       return;
     }
     const key = e.target.closest(".tag")?.dataset.key;
+    if (this._pinned) return;
+    // Moving from a dot to its list can cross several other cameras. Ignore
+    // those dots until the pointer stops, or leaves the path to the list.
+    if (this._popKey && key !== this._popKey && this._towardPop(e)) {
+      clearTimeout(this._popTimer);
+      this._popTimer = setTimeout(() => {
+        this._closePop();
+        if (key && this._tags.get(key)?.node.matches(":hover")) this._showPop(key, false);
+      }, 500);
+      return;
+    }
     const rail = this._tags.get(key)?.tag.rail || e.target.closest(".rail");
     const box = rail && !key ? this._track.getBoundingClientRect() : null;
     this._highlight(rail);
@@ -992,9 +1004,23 @@ class RecordingTimeline extends HTMLElement {
     }
   }
 
+  _towardPop(e) {
+    const anchor = this._tags.get(this._popKey)?.node.getBoundingClientRect();
+    if (!anchor) return false;
+    const pop = this._pop.getBoundingClientRect();
+    const x = anchor.left + anchor.width / 2;
+    const y = anchor.top + anchor.height / 2;
+    if (pop.left > x) {
+      return e.clientX > x && e.clientX <= pop.left &&
+        e.clientY >= Math.min(y, pop.top) - 8 && e.clientY <= Math.max(y, pop.bottom) + 8;
+    }
+    return e.clientX >= Math.min(x, pop.left) && e.clientX <= Math.max(x, pop.right) &&
+      (pop.top > y ? e.clientY > y && e.clientY <= pop.top : e.clientY < y && e.clientY >= pop.bottom);
+  }
+
   _closeSoon() {
     clearTimeout(this._popTimer);
-    this._popTimer = setTimeout(() => this._closePop(), 160);
+    this._popTimer = setTimeout(() => this._closePop(), 400);
   }
 
   _closePop() {
@@ -1089,7 +1115,7 @@ class RecordingTimeline extends HTMLElement {
     const size = Math.min(280, pop.scrollHeight + 2);
     const box = this._track.getBoundingClientRect();
     const side = Math.min(220, window.innerWidth - box.right - 16);
-    if (pop.showPopover && side >= 150 && !this._pinned) {
+    if (pop.showPopover && side >= 150 && (!this._pinned || this._pointer === "mouse")) {
       if (!this._lifted) pop.setAttribute("popover", "manual");
       Object.assign(pop.style, {
         position:"fixed", margin:"0", right:"auto", bottom:"auto",
