@@ -7,6 +7,7 @@
  */
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
+import { CAMERA_STYLES, cameraGear, cameraName, tagFilter } from "../camera-tags.js";
 import { SHARED } from "../theme.js";
 import { RANGE_PRESETS } from "../store.js";
 import {
@@ -20,6 +21,7 @@ import {
 
 const STYLES = /* css */ `
 :host { display: block; position: relative; z-index: 3; }
+:host([picker-open]) { z-index: 5; }
 
 .bar {
   position: relative;
@@ -184,8 +186,6 @@ const STYLES = /* css */ `
   text-align: left;
   font-size: 0.88rem;
 }
-.cam-row { display: flex; align-items: center; gap: 4px; }
-.cam-row .cam { flex: 1; min-width: 0; }
 /* Always shown rather than on hover, which a phone does not have. */
 .cam__only {
   flex: 0 0 auto; min-width: 48px; min-height: 34px; padding: 0 8px;
@@ -263,7 +263,7 @@ export class StaminaToolbar extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    adoptStyles(this.shadowRoot, SHARED + STYLES);
+    adoptStyles(this.shadowRoot, SHARED + STYLES + CAMERA_STYLES);
     this._built = false;
     this._calOpen = false;
     this._camsOpen = false;
@@ -576,6 +576,7 @@ export class StaminaToolbar extends HTMLElement {
     // Popovers
     this._calPop.hidden = !this._calOpen;
     this._camsPop.hidden = !this._camsOpen;
+    this.toggleAttribute("picker-open", this._camsOpen || this._calOpen);
     if (this._calOpen) this._renderCalendar();
     if (this._camsOpen) this._renderCameras();
   }
@@ -689,7 +690,7 @@ export class StaminaToolbar extends HTMLElement {
         content.append(
           el(
             "div",
-            { class: "cam-row" },
+            { class: "camera-row" },
             el(
               "button",
               {
@@ -708,7 +709,7 @@ export class StaminaToolbar extends HTMLElement {
                 { class: "check", dataset: { state: selected ? "on" : "off" } },
                 icon("mdi:check")
               ),
-              el("span", { class: "truncate", text: camera.name })
+              cameraName(camera, store.cameraTags[key])
             ),
             el("button", {
               class: "cam__only",
@@ -721,13 +722,16 @@ export class StaminaToolbar extends HTMLElement {
                 store.selectOnlyCamera(device.entry_id, camera.channel);
                 this.render();
               },
-            })
+            }),
+            cameraGear(this, device, camera)
           )
         );
       }
     }
 
+    const filter = tagFilter(store);
     this._camsPop.replaceChildren(
+      ...(filter ? [filter] : []),
       content,
       el(
         "div",

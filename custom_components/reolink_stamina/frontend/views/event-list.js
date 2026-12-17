@@ -13,6 +13,7 @@
  */
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
+import { cameraColor } from "../camera-tags.js";
 import { SHARED } from "../theme.js";
 import {
   formatAge,
@@ -69,6 +70,12 @@ const STYLES = /* css */ `
   box-shadow: var(--rv-shadow);
   border: 1px solid transparent;
   transition: border-color 140ms var(--rv-ease), transform 140ms var(--rv-ease), box-shadow 140ms var(--rv-ease);
+}
+.event[data-tint] {
+  background: color-mix(in srgb, var(--camera-color) 7%, var(--rv-surface));
+  background-image: linear-gradient(var(--camera-color), var(--camera-color));
+  background-repeat: no-repeat;
+  background-size: 3px 100%;
 }
 .event:hover { border-color: color-mix(in srgb, var(--rv-accent) 45%, transparent); }
 .event[data-selected="true"] {
@@ -735,6 +742,12 @@ export class EventList extends HTMLElement {
     if (node.__event) node.classList.remove("enter");
     const refs = node.__refs;
     const store = this._store;
+    const tint = store.cameraTags?.[store.cameraKey(event.entry_id, event.channel)]?.color || "";
+    if ((node.dataset.tint || "") !== tint) {
+      if (tint) node.dataset.tint = tint;
+      else delete node.dataset.tint;
+      node.style.setProperty("--camera-color", cameraColor(tint));
+    }
     const selected = String(store.selectedEventId === event.id);
     // A row's content follows only from the row and the two store objects read below, all
     // replaced rather than changed in place, so an unchanged row only restates its selection.
