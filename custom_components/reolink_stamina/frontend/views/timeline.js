@@ -1,4 +1,5 @@
 import { adoptStyles, el, icon } from "../dom.js";
+import { cameraColor } from "../camera-tags.js";
 import { SHARED } from "../theme.js";
 import { triggerMeta } from "../format.js";
 import { TIMELINE_WIDTH } from "../split.js";
@@ -82,7 +83,7 @@ const styles = `
 .name span { writing-mode:vertical-rl; transform:rotate(180deg); white-space:nowrap; overflow:hidden;
   text-overflow:ellipsis; max-height:100%; min-height:0; line-height:1; }
 .name::after { content:""; flex:none; width:var(--thickness); height:4px; border-radius:2px;
-  background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
+  background:var(--camera-color, color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface))); }
 .name.hovered { color:var(--rv-text); background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
 .name.hovered::after { background:var(--rv-accent); }
 .name.selected { color:var(--selection); background:color-mix(in srgb,var(--selection) 16%,transparent); }
@@ -125,8 +126,8 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   background:repeating-linear-gradient(to bottom,var(--rv-text-dim) 0 1px,transparent 1px 10px); opacity:.5; }
 .tick span { position:absolute; top:-7px; left:${GUTTER}px; background:var(--rv-surface); color:var(--rv-text-dim); }
 .segment { left:${BAR}px; width:${BAR_WIDTH}px; border-radius:3px;
-  background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
-.rail { position:absolute; top:-50%; height:200%; }
+  background:var(--camera-color, color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface))); }
+.rail { position:absolute; top:-50%; height:200%; background:color-mix(in srgb,var(--camera-color,transparent) 7%,transparent); }
 .rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
   transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
 .rail.hovered { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
@@ -433,6 +434,7 @@ class RecordingTimeline extends HTMLElement {
       this._lanesMemo = { events: store.events, shown, all: store.allRecordings, lanes: cameraLanes(store) };
     }
     this._lanes = this._lanesMemo.lanes;
+    for (const lane of this._lanes) lane.color = cameraColor(store.cameraTags?.[lane.key]?.color);
     const key = store.cameraKey(row.entry_id, row.channel);
     this._current = this._lanes.find((lane) => lane.key === key);
     // The selected recorder may have gone offline while its cached rows are still
@@ -1179,6 +1181,7 @@ class RecordingTimeline extends HTMLElement {
     for (const [i, lane] of this._lanes.entries()) {
       lane.rail = el("div", { class: "rail", dataset: { name: lane.name, key: lane.key },
         style: { top: -this._buffer + "px", left: left + i * this._pitch + "px", width: this._pitch + "px" } });
+      if (lane.color) lane.rail.style.setProperty("--camera-color", lane.color);
       nodes.push(lane.rail);
       lane.x = left + (i + 0.5) * this._pitch;
       for (const { start, end } of lane.blocks) bar(lane, start, end, "segment");
@@ -1238,7 +1241,7 @@ class RecordingTimeline extends HTMLElement {
    * playback leave it alone; only the selected lane is restated.
    */
   _placeNames(layout) {
-    const key = layout ? `${layout.start}|${layout.pitch}|${Boolean(this._phone)}|${Boolean(this._full)}|` + this._lanes.map((lane) => lane.key + "=" + lane.name).join("|") : "";
+    const key = layout ? `${layout.start}|${layout.pitch}|${Boolean(this._phone)}|${Boolean(this._full)}|` + this._lanes.map((lane) => lane.key + "=" + lane.name + lane.color).join("|") : "";
     if (key !== this._nameKey) {
       this._nameKey = key;
       this._buildNames(layout);
@@ -1280,6 +1283,7 @@ class RecordingTimeline extends HTMLElement {
         class: "name", title: lane.name, dataset: { key: lane.key },
         style: { left: layout.start + i * layout.pitch + "px", width: layout.pitch + "px" },
       }, el("span", { text: lane.name }));
+      if (lane.color) node.style.setProperty("--camera-color", lane.color);
       this._nameNodes.set(lane.key, node);
       return node;
     }));

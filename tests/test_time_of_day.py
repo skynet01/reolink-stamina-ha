@@ -158,3 +158,23 @@ def test_relative_search():
     assert search_context("car on driveway", windows[1:], cameras, now)[1] == []
     assert parse_time_of_day("car around 8 am") == ("car", [(465, 496)])
     assert parse_time_of_day("around 3 people") == ("around 3 people", [])
+
+
+def test_tagged_search():
+    from custom_components.reolink_stamina.time_of_day import filter_camera_tags
+
+    a, b = {"camera": "a:0"}, {"camera": "b:0"}
+    tags = {
+        "a|0": {"tags": ["Outside", "West side", "Driveway"]},
+        "b|0": {"tags": ["Inside", "White"]},
+    }
+    for query in (
+        "white cat on my outside cameras",
+        "white cat outside",
+        "white cat #west side",
+        "white cat on the driveway",
+        "white cat on West side cameras",
+    ):
+        assert filter_camera_tags(query, [a, b], tags) == ("white cat", [a])
+    assert filter_camera_tags("white cat outside", [b], tags) == ("white cat", [])
+    assert filter_camera_tags("white cat", [a, b], tags) == ("white cat", [a, b])

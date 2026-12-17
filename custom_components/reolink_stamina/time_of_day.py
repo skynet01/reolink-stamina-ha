@@ -252,3 +252,42 @@ def search_context(
         flags=re.I,
     )
     return " ".join(query.strip(" ?.").split()), windows
+
+
+def filter_camera_tags(
+    query: str, windows: list[dict[str, Any]], settings: dict[str, Any]
+) -> tuple[str, list[dict[str, Any]]]:
+    """Resolve explicit groups before camera aliases, within the authorized selection."""
+    groups: dict[str, set[str]] = {}
+    for key, item in settings.items():
+        for tag in item["tags"]:
+            groups.setdefault(tag.lower(), set()).add(key.replace("|", ":"))
+    for tag in sorted(groups, key=len, reverse=True):
+        # A custom tag like "white" must not swallow the color in "white cat".
+        name = re.escape(tag)
+        location = tag in {
+            "outside",
+            "inside",
+            "driveway",
+            "garage",
+            "front door",
+            "porch",
+            "backyard",
+        }
+        phrase = (
+            rf"(?:{name}\s+cameras?|#{name}|(?:in|on|at|by|from)\s+(?:(?:my|our|the)\s+)?{name})"
+        )
+        if location:
+            phrase = rf"(?:{phrase}|{name})"
+        match = re.search(rf"(?<!\w){phrase}(?!\w)", query, re.I)
+        if match:
+            before = re.sub(
+                r"\b(?:on|in|at|from)\s+(?:(?:my|our|the)\s+)?$",
+                "",
+                query[: match.start()],
+                flags=re.I,
+            )
+            after = re.sub(r"^\s+cameras?\b", "", query[match.end() :], flags=re.I)
+            query = " ".join((before + " " + after).split())
+            windows = [w for w in windows if w["camera"] in groups[tag]]
+    return query, windows
