@@ -91,6 +91,7 @@ const STYLES = /* css */ `
   white-space: nowrap;
 }
 
+.chip--button[hidden], .hidden-note[hidden] { display: none; }
 .hidden-note { font-size: 0.78rem; color: var(--rv-text-dim); }
 .hidden-note button { text-decoration: underline; font-size: inherit; color: inherit; }
 
@@ -402,8 +403,18 @@ export class StaminaToolbar extends HTMLElement {
 
     // --- filters
     this._filters = el("div", { class: "line row--tight" });
-    this._unusualHost = el("span", { class: "row--tight" });
-    this._hiddenNote = el("div", { class: "hidden-note" });
+    // Built once and updated in place. Recorder updates land at any moment, and replacing one
+    // of these buttons between press and release loses the click and any keyboard focus.
+    this._unusualLabel = el("span");
+    this._unusual = el(
+      "button",
+      { class: "chip chip--button", dataset: { tone: "alert" }, onclick: () => store.toggleUnusualOnly() },
+      icon("mdi:circle-slice-8"),
+      this._unusualLabel
+    );
+    this._hiddenCount = el("span");
+    this._showAll = el("button", { text: "show all", onclick: () => store.setAllFilters(true) });
+    this._hiddenNote = el("div", { class: "hidden-note" }, this._hiddenCount, this._showAll);
     const line2 = el(
       "div",
       { class: "collapse collapse--filters" },
@@ -414,7 +425,7 @@ export class StaminaToolbar extends HTMLElement {
           "div",
           { class: "line line--filters" },
           this._filters,
-          this._unusualHost,
+          this._unusual,
           el("div", { class: "spacer" }),
           this._hiddenNote
         )
@@ -509,36 +520,19 @@ export class StaminaToolbar extends HTMLElement {
     // it narrows whatever they left. Appended after them, and only once a camera in the
     // selection has enough behind it to have an opinion — a chip that can only ever return
     // nothing is worse than no chip.
-    this._unusualHost.replaceChildren();
-    if (store.relevanceEnabled) {
-      const ready = [...store.relevance.values()].some((item) => item.state === "active");
-      const chip = el(
-        "button",
-        {
-          class: "chip chip--button",
-          dataset: { tone: "alert" },
-          disabled: !ready,
-          title: ready
-            ? "Show only what is unusual for these cameras"
-            : "Still learning what is normal on these cameras",
-          onclick: () => store.toggleUnusualOnly(),
-        },
-        icon("mdi:circle-slice-8"),
-        el("span", { text: ready ? "Unusual" : "Learning…" })
-      );
-      chip.setAttribute("aria-pressed", store.unusualOnly ? "true" : "false");
-      this._unusualHost.append(chip);
-    }
+    const ready = [...store.relevance.values()].some((item) => item.state === "active");
+    this._unusual.hidden = !store.relevanceEnabled;
+    this._unusual.disabled = !ready;
+    this._unusual.title = ready
+      ? "Show only what is unusual for these cameras"
+      : "Still learning what is normal on these cameras";
+    this._unusual.setAttribute("aria-pressed", store.unusualOnly ? "true" : "false");
+    this._unusualLabel.textContent = ready ? "Unusual" : "Learning…";
 
     const total = store.totalEventCount;
     const shown = store.events.length;
-    this._hiddenNote.replaceChildren();
-    if (total > shown) {
-      this._hiddenNote.append(
-        el("span", { text: `${total - shown} hidden by filters · ` }),
-        el("button", { text: "show all", onclick: () => store.setAllFilters(true) })
-      );
-    }
+    this._hiddenNote.hidden = total <= shown;
+    this._hiddenCount.textContent = `${total - shown} hidden by filters · `;
 
     // Popovers
     this._calPop.hidden = !this._calOpen;
@@ -562,6 +556,14 @@ export class StaminaToolbar extends HTMLElement {
     const withRecordings = store.daysWithRecordings;
     const sameMonthAsData =
       store.calendarMonth === `${year}-${month + 1}`;
+
+    // Unchanged, so leave the days alone: one may be mid-press.
+    const state = JSON.stringify([
+      year, month, isoDate(today), store.searchWindowDays, store.startDate, store.isSingleDay,
+      sameMonthAsData, [...withRecordings], this._locale,
+    ]);
+    if (state === this._calState) return;
+    this._calState = state;
 
     const first = new Date(year, month, 1);
     // Monday-first grid
