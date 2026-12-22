@@ -42,7 +42,7 @@ function cloudHints(limit) {
         el("li", {text:"The local model ranks by likeness and can be fooled. The vision model reads the picture."}),
         el("li", {text:"Local search always runs. This only re-checks its top results. Without Cloudflare, the check uses the Moondream model on your search host if Ollama runs there. The Home Assistant app does not include it."}),
         el("li", {text:"This setting only allows the check. Each search has its own Double-check with Cloudflare box, off by default."}),
-        el("li", {}, "Only that search's words and its top ten snapshots are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. ",
+        el("li", {}, "Only that search's words and up to ten of its top snapshots are sent. Cloudflare says Workers AI keeps no inputs or outputs after answering and does not train on them. ",
           cloudLink("Data usage", DATA_USAGE_URL)),
         el("li", {}, `${cap} Paid plans can charge for extra use. `,
           cloudLink("Check pricing", PRICING_URL), " or ", cloudLink("view usage", USAGE_URL), "."),

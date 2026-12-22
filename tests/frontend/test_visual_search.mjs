@@ -24,6 +24,7 @@ assert.equal((await api.visualSearch("white pickup", ["gate"], true)).verify, tr
 assert.equal((await api.visualSearch("cat", ["gate"], true)).allow_cloud, false);
 assert.equal((await api.visualSearch("cat", ["gate"], false, true)).allow_cloud, false);
 assert.equal((await api.visualSearch("cat", ["gate"], true, true)).allow_cloud, true);
+await new StaminaApi({ callWS: async () => { throw new Error("unknown command"); } }).warmSearch();
 
 const at = Date.parse("2026-12-14T20:00:00Z") / 1000;
 const results = rankedMatches(rows, [

@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import Lock
-from time import time
+from time import monotonic, time
 from typing import Annotated
 
 import numpy as np
@@ -41,6 +41,9 @@ _MATCH_Z = 4.5
 _MIN_POPULATION = 30
 _POPULATION = 2000
 _VERIFY = 10
+# Check this many at a time and stop once one is confirmed. A local model takes about a
+# second per still, one after another, and the best matches are usually at the top.
+_VERIFY_STEP = 5
 _VERIFY_SECONDS = 100
 
 
@@ -407,7 +410,15 @@ class _Index:
         # A slow caption request must never hold a database transaction or block local search.
         if frames and self.verifying.acquire(blocking=False):
             try:
-                self._verify(request, matches[:_VERIFY], frames)
+                deadline = monotonic() + _VERIFY_SECONDS
+                for start in range(0, len(frames), _VERIFY_STEP):
+                    batch = matches[start : start + _VERIFY_STEP]
+                    seconds = deadline - monotonic()
+                    self._verify(request, batch, frames[start : start + _VERIFY_STEP], seconds)
+                    answers = [_answer(match) for match in batch]
+                    # Silence means no model is reachable, so another round would be too.
+                    if 1 in answers or not any(match["description"] for match in batch):
+                        break
             finally:
                 self.verifying.release()
         # Verification can outlast a frame's retention even after the read transaction ends.
@@ -524,7 +535,13 @@ class _Index:
                 answers.append(None if row is None else round(usual.tail(_vectors(*row)[0]), 4))
         return {"tails": answers}
 
-    def _verify(self, request: _Search, matches: list[dict], frames: list[bytes]) -> None:
+    def _verify(
+        self,
+        request: _Search,
+        matches: list[dict],
+        frames: list[bytes],
+        seconds: float = _VERIFY_SECONDS,
+    ) -> None:
         """Check a few frames at a time and keep whatever finishes before the deadline."""
 
         def check(at: int, jpeg: bytes) -> tuple[str, str]:
@@ -539,7 +556,7 @@ class _Index:
             for match, jpeg in zip(matches, frames, strict=True)
         }
         try:
-            for job in as_completed(jobs, timeout=_VERIFY_SECONDS):
+            for job in as_completed(jobs, timeout=max(0, seconds)):
                 try:
                     description, provider = job.result()
                 except Exception:
@@ -606,6 +623,8 @@ def create_app() -> Starlette:
                     "daily_limit": index.vision.daily_limit,
                 }
             )
+        if request.url.path == "/warm":
+            return JSONResponse({"ready": await asyncio.to_thread(index.vision.warm)})
         body = bytearray()
         try:
             async with asyncio.timeout(15):
@@ -633,7 +652,7 @@ def create_app() -> Starlette:
     app = Starlette(
         routes=[
             Route(path, handle, methods=["POST"])
-            for path in ("/index", "/search", "/examples", "/novelty", "/status")
+            for path in ("/index", "/search", "/examples", "/novelty", "/status", "/warm")
         ],
         lifespan=lifespan,
     )

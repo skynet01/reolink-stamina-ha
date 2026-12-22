@@ -50,7 +50,7 @@ class VisualSearch extends HTMLElement {
       oninput: () => this._reset(),
     });
     this._submit = el("button", { type: "submit", class: "btn btn--primary", text: "Search" });
-    this._verify = el("input", { type: "checkbox", "aria-describedby": "privacy", onchange: () => this._reset() });
+    this._verify = el("input", { type: "checkbox", "aria-describedby": "privacy", onchange: () => { this._warm(); this._reset(); } });
     this._status = el("div", { role: "status", class: "status small" });
     this._results = el("div", { class: "results" });
     this._dialog = el(
@@ -92,11 +92,17 @@ class VisualSearch extends HTMLElement {
     this.shadowRoot.getElementById("verify-label").textContent = cloud
       ? "Double-check with Cloudflare" : "Double-check with the local vision model";
     this.shadowRoot.getElementById("privacy").textContent = cloud
-      ? "Sends this search and its top ten snapshots to Cloudflare, which confirms or rejects each."
-      : "Uses the vision model on your search host, if installed. Nothing leaves your network.";
+      ? "Sends this search and up to ten top snapshots to Cloudflare, which confirms or rejects each."
+      : "Uses the vision model on your search host, if installed. Best with vehicles. Nothing leaves your network.";
+    this._warm();
     this._dialog.showModal();
     this.refresh();
     this._query.select();
+  }
+
+  /** The model unloads when idle, so ticking the box after a slow start asks again. */
+  _warm() {
+    if (!this._cloud) this._store.api.warmSearch();
   }
 
   close() {
@@ -183,7 +189,8 @@ class VisualSearch extends HTMLElement {
         : verify && response.provider === "clip" ? "Vision unavailable. Showing local matches."
         : response.judged === false ? "Too few images to judge matches yet. Closest first."
         : sure.some(({ match }) => match.label) ? "Camera detections that fit your search first."
-        : checked.length ? "Matches the vision model confirmed first."
+        : checked.some(({ match }) => /^\W*yes/i.test(match.description)) ? "Matches the vision model confirmed first."
+        : checked.length ? "The vision model confirmed none of these. Closest matches first."
         : "Closest matches first.";
       const changed = this._stale ? " The list has changed since. Search again to include the newest recordings." : "";
       this._status.textContent = `${coverage} ${summary}${changed}`;

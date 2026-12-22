@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 import httpx
 
-from search_service.vision import Vision
+from search_service.server import _answer
+from search_service.vision import _LOCAL_ANSWERS, Vision
 
 _FREE = {
     "STAMINA_CF_FREE_PLAN": "true",
@@ -17,6 +18,7 @@ _FREE = {
     "STAMINA_CF_API_TOKEN": "dummy",
 }
 _LOCAL = {"STAMINA_OLLAMA_URL": "http://ollama:11434/"}
+_YES = _LOCAL_ANSWERS["yes"]
 
 
 def _response(data, status=200):
@@ -73,20 +75,21 @@ class TestVision(TestCase):
 
     def test_local_only(self):
         """Send only base64 and a prompt to local Ollama without cloud credentials."""
-        self.post.return_value = _response({"response": "A car", "done": True})
-        self.assertEqual(self.config(**_LOCAL).describe("car", b"abc"), ("A car", "ollama"))
+        self.post.return_value = _response({"response": '"yes"', "done": True})
+        self.assertEqual(self.config(**_LOCAL).describe("a car", b"abc"), (_YES, "ollama"))
         args, kwargs = self.post.call_args
         self.assertEqual(args, ("http://ollama:11434/api/generate",))
         self.assertNotIn("headers", kwargs)
         self.assertFalse(kwargs["follow_redirects"])
         self.assertEqual(kwargs["json"]["images"], ["YWJj"])
         self.assertEqual(kwargs["json"]["model"], "moondream")
-        self.assertEqual(kwargs["json"]["prompt"], "Does this image show car? Answer yes or no.")
+        self.assertEqual(kwargs["json"]["prompt"], "Is there a car in this image?")
+        self.assertEqual(kwargs["json"]["format"]["enum"], ["yes", "no"])
         self.assertFalse(kwargs["json"]["stream"])
 
     def test_quota_persists(self):
         """A quota error closes Cloudflare until the next UTC day, even after restart."""
-        local = _response({"response": "A van"})
+        local = _response({"response": "yes"})
         self.post.side_effect = [
             _response({"errors": [{"code": 3036}]}, 429),
             local,
@@ -96,7 +99,7 @@ class TestVision(TestCase):
         with patch("search_service.vision._today", return_value="2026-12-15") as today:
             for _ in range(2):
                 service = self.config(**_FREE, **_LOCAL)
-                self.assertEqual(service.describe("van", b"abc"), ("A van", "ollama"))
+                self.assertEqual(service.describe("van", b"abc"), (_YES, "ollama"))
             today.return_value = "2026-12-16"
             self.assertEqual(service.describe("van", b"abc"), ("A truck", "cloudflare"))
         self.assertEqual(self.post.call_count, 4)
@@ -105,11 +108,11 @@ class TestVision(TestCase):
         """Apply the budget even after timeouts. Keep local matches when both providers fail."""
         self.post.side_effect = [
             httpx.ReadTimeout("timeout"),
-            _response({"response": "Local"}),
+            _response({"response": "yes"}),
             httpx.ConnectError("Offline"),
         ]
         service = self.config(**_FREE, **_LOCAL, STAMINA_CF_DAILY_LIMIT="1")
-        self.assertEqual(service.describe("box", b"abc"), ("Local", "ollama"))
+        self.assertEqual(service.describe("box", b"abc"), (_YES, "ollama"))
         self.assertEqual(service.describe("box", b"abc"), ("", "clip"))
         self.assertEqual(self.post.call_count, 3)
 
@@ -159,8 +162,44 @@ class TestVision(TestCase):
 
     def test_local_only_request(self):
         """A local-only check cannot spend quota or send the image to Cloudflare."""
-        self.post.return_value = _response({"response": "cat"})
+        self.post.return_value = _response({"response": "yes"})
         service = self.config(**_FREE, **_LOCAL)
-        self.assertEqual(service.describe("cat", b"abc", False), ("cat", "ollama"))
+        self.assertEqual(service.describe("cat", b"abc", False), (_YES, "ollama"))
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[0], "http://ollama:11434/api/generate")
+
+    def test_local_no_leaves_the_match_alone(self):
+        """The small local model misses people and animals, so only its yes may count."""
+        service = self.config(**_LOCAL)
+        for raw, answer in (('"yes"', 1), ('"no"', 0), ("", 0), ("A dog", 0)):
+            self.post.return_value = _response({"response": raw, "done": True})
+            text, provider = service.describe("a cat", b"abc")
+            self.assertEqual(_answer({"description": text}), answer)
+            self.assertEqual(provider, "ollama" if raw in ('"yes"', '"no"') else "clip")
+
+    def test_local_question(self):
+        """Ask in the wording the model answers best, without doubling an article."""
+        service = self.config(**_LOCAL)
+        self.post.return_value = _response({"response": "no"})
+        for query, asked in (
+            ("car in the  driveway", "a car in the driveway"),
+            ("orange cat", "an orange cat"),
+            ("the mail truck", "the mail truck"),
+            ("people at the door", "people at the door"),
+        ):
+            service.describe(query, b"abc")
+            self.assertEqual(
+                self.post.call_args.kwargs["json"]["prompt"], f"Is there {asked} in this image?"
+            )
+
+    def test_warm(self):
+        """Loading sends no image or search, and only ever goes to the local model."""
+        self.assertFalse(self.config(**_FREE).warm())
+        self.post.assert_not_called()
+        self.post.return_value = _response({})
+        service = self.config(**_FREE, **_LOCAL)
+        self.assertTrue(service.warm())
+        self.assertEqual(self.post.call_args.args[0], "http://ollama:11434/api/generate")
+        self.assertEqual(set(self.post.call_args.kwargs["json"]), {"model", "stream"})
+        self.post.side_effect = httpx.ConnectError("offline")
+        self.assertFalse(service.warm())

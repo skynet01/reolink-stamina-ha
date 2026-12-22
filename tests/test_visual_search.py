@@ -110,6 +110,21 @@ async def test_admin_search_scoped_to_recordings(hass, hass_ws_client, setup_sea
         assert data.search.post.call_args.args[1]["allow_cloud"] is (enabled and consent)
 
 
+async def test_warming_the_model_never_fails_a_search(hass, hass_ws_client, setup_search):
+    client = await hass_ws_client(hass)
+    search = setup_search.data.search
+    command = {"type": f"{DOMAIN}/visual_search_warm"}
+    search.post = AsyncMock(return_value={"ready": True})
+    await client.send_json_auto_id(command.copy())
+    assert (await client.receive_json())["result"] == {"ready": True}
+    search.post.assert_awaited_once_with("warm", {})
+    # An older service answers 404, which `post` raises as a ValueError.
+    for error in (ValueError, TimeoutError):
+        search.post.side_effect = error
+        await client.send_json_auto_id(command.copy())
+        assert (await client.receive_json())["result"] == {"ready": False}
+
+
 async def test_non_admin_cannot_request_external_checks(
     hass, hass_ws_client, hass_read_only_access_token, setup_search
 ):
@@ -120,6 +135,8 @@ async def test_non_admin_cannot_request_external_checks(
     await client.send_json_auto_id({**COMMAND, "verify": True})
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
     await client.send_json_auto_id({"type": f"{DOMAIN}/search_settings"})
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"
+    await client.send_json_auto_id({"type": f"{DOMAIN}/visual_search_warm"})
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
 
 

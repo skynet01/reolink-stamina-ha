@@ -170,13 +170,14 @@ class SearchTest(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM frames").fetchone()[0], 0)
 
     def test_verification(self):
-        """Check the top ten, strip metadata and preserve CLIP results through a provider error."""
+        """Check up to ten, strip metadata and preserve CLIP results through a provider error."""
         windows = []
         for t in range(self.at, self.at + 14):
             self._add(t)
             windows.append(_window(t, t))
-        self.vision.describe.side_effect = [("yes", "cloudflare"), RuntimeError()] + [
-            ("Yes, a red frame.", "ollama")
+        # Nothing in the first five is confirmed, so the next five are checked too.
+        self.vision.describe.side_effect = [("maybe", "cloudflare"), RuntimeError()] + [
+            ("Perhaps a red frame.", "ollama")
         ] * 8
         result = self._search(windows, True)
         self.assertEqual(result["indexed"], 14)
@@ -196,6 +197,49 @@ class SearchTest(TestCase):
             json={"query": "red", "windows": windows[:1], "verify": True, "allow_cloud": True},
         )
         self.assertIs(self.vision.describe.call_args.args[2], True)
+
+    def test_verification_stops_early(self):
+        """A confirmed still or an unreachable model ends the checks after five."""
+        windows = []
+        for t in range(self.at, self.at + 12):
+            self._add(t)
+            windows.append(_window(t, t))
+        no, yes = ("no", "ollama"), ("yes", "ollama")
+        for answers, calls, confirmed in (
+            ([no, no, yes, no, no], 5, 1),
+            ([no] * 9 + [yes], 10, 1),
+            ([("", "clip")] * 5, 5, 0),
+        ):
+            self.vision.describe.reset_mock()
+            self.vision.describe.side_effect = answers
+            result = self._search(windows, True)
+            self.assertEqual(self.vision.describe.call_count, calls)
+            self.assertEqual(sum(m["description"] == "yes" for m in result["matches"]), confirmed)
+            if confirmed:
+                self.assertEqual(result["matches"][0]["description"], "yes")
+
+    def test_verification_shares_one_deadline(self):
+        """A second round only gets the time the first one left."""
+        windows = []
+        for t in range(self.at, self.at + 10):
+            self._add(t)
+            windows.append(_window(t, t))
+        self.vision.describe.return_value = ("no", "ollama")
+        index = self.client.app.state.index
+        with (
+            patch("search_service.server.monotonic", side_effect=[0, 0, 90]),
+            patch.object(index, "_verify", wraps=index._verify) as verify,
+        ):
+            self._search(windows, True)
+        self.assertEqual([call.args[3] for call in verify.call_args_list], [100, 10])
+
+    def test_warm(self):
+        """Load the model for a signed-in caller only."""
+        self.vision.warm.return_value = True
+        self.assertEqual(self.client.post("/warm").json(), {"ready": True})
+        self.vision.warm.reset_mock()
+        self.assertEqual(self.client.post("/warm", headers={"authorization": ""}).status_code, 401)
+        self.vision.warm.assert_not_called()
 
     def test_checked_ranking(self):
         """A yes from either model confirms a frame and a no rules it out."""

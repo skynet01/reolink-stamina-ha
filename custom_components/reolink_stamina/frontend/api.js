@@ -18,6 +18,15 @@ export class StaminaApi {
     });
   }
 
+  /** Load the local vision model early. A head start only, so an older backend may refuse it. */
+  async warmSearch() {
+    try {
+      await this.hass.callWS({ type: `${DOMAIN}/visual_search_warm` });
+    } catch {
+      // The check loads the model itself.
+    }
+  }
+
   /**
    * A few saved AI search stills of what these cameras learned as `kind`, per local-hour band.
    * Admin-only, like search itself; the images arrive over this connection as data URLs.

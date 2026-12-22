@@ -92,6 +92,27 @@ async def ws_visual_search(
     connection.send_result(msg["id"], {**result, "eligible": len(windows)})
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/visual_search_warm"})
+@websocket_api.async_response
+async def ws_visual_search_warm(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Load the local vision model while the user types. A head start only, so it never fails."""
+    data = _access(hass, connection, msg)
+    if data is None:
+        return
+    if not connection.user.is_admin or data.search is None:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Visual search unavailable"
+        )
+        return
+    try:
+        ready = (await data.search.post("warm", {})).get("ready") is True
+    except (TimeoutError, ClientError, ValueError):
+        ready = False  # an older service has no such route
+    connection.send_result(msg["id"], {"ready": ready})
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/search_settings",

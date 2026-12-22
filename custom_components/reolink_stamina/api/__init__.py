@@ -18,7 +18,12 @@ from .devices import ws_devices
 from .download import ws_clip_url
 from .playback import ws_playback_failure, ws_recording_status, ws_stream_url
 from .relevance import ws_detections, ws_relevance, ws_relevance_profile
-from .visual_search import ws_learned_examples, ws_search_settings, ws_visual_search
+from .visual_search import (
+    ws_learned_examples,
+    ws_search_settings,
+    ws_visual_search,
+    ws_visual_search_warm,
+)
 
 __all__ = ["async_register"]
 
@@ -28,6 +33,7 @@ def async_register(hass: HomeAssistant) -> None:
     for command in (
         ws_devices,
         ws_visual_search,
+        ws_visual_search_warm,
         ws_search_settings,
         ws_learned_examples,
         ws_events,
