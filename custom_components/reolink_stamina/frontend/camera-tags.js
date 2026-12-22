@@ -25,7 +25,8 @@ function available(store) {
     .map((c) => store.cameraKey(device.entry_id, c.channel)));
 }
 
-export function tagFilter(store) {
+/** `chosen` is the tag last picked, which wins when several tags cover the same cameras. */
+export function tagFilter(store, chosen) {
   const keys = available(store);
   const tags = parseTags(keys.flatMap((key) => store.cameraTags[key]?.tags || []).join(","));
   if (!tags.length) return null;
@@ -37,10 +38,15 @@ export function tagFilter(store) {
   if (selected.size !== keys.length) {
     select.prepend(el("option", { disabled: true, selected: true, text: "Select by tag" }));
   }
-  for (const tag of tags.sort((a, b) => a.localeCompare(b))) {
+  const options = tags.sort((a, b) => a.localeCompare(b)).map((tag) => {
     const matching = keys.filter((key) => store.cameraTags[key]?.tags.some((t) => t.toLowerCase() === tag.toLowerCase()));
-    const current = matching.length === selected.size && matching.every((key) => selected.has(key));
-    select.append(el("option", { value: tag, text: `${tag} (${matching.length})`, selected: current && keys.length !== selected.size }));
+    const current = keys.length !== selected.size && matching.length === selected.size && matching.every((key) => selected.has(key));
+    return { tag, count: matching.length, current };
+  });
+  const active = options.filter((option) => option.current).map((option) => option.tag);
+  const shown = active.includes(chosen) ? chosen : active[0];
+  for (const { tag, count } of options) {
+    select.append(el("option", { value: tag, text: `${tag} (${count})`, selected: tag === shown }));
   }
   return select;
 }

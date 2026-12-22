@@ -643,6 +643,13 @@ export class StaminaToolbar extends HTMLElement {
 
   _renderCameras() {
     const store = this._store;
+    // Recorder updates arrive while this is open. Rebuilding for one that changed nothing here
+    // would close the tag menu and lose a click already under way.
+    const state = JSON.stringify([
+      store.usableDevices, store.cameras, store.cameraTags, store.canEditCameras,
+    ]);
+    if (state === this._camsState) return;
+    this._camsState = state;
     const content = el("div", { class: "cams scroll" });
 
     const scrolled = this._camsPop.querySelector(".cams")?.scrollTop || 0;
@@ -677,7 +684,7 @@ export class StaminaToolbar extends HTMLElement {
       }
     }
 
-    const filter = tagFilter(store);
+    const filter = tagFilter(store, this._camsPop.querySelector(".tag-filter")?.value);
     this._camsPop.replaceChildren(
       ...(filter ? [filter] : []),
       content,
