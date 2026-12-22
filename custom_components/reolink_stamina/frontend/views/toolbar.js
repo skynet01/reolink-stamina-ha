@@ -62,6 +62,7 @@ const STYLES = /* css */ `
   font-size: 0.92rem;
   font-weight: 600;
 }
+.date__short { display: none; }
 .date:hover { background: color-mix(in srgb, var(--rv-accent) 12%, var(--rv-surface-sunken)); }
 
 .presets { display: flex; gap: 4px; }
@@ -90,6 +91,7 @@ const STYLES = /* css */ `
   white-space: nowrap;
 }
 
+.chip--button[hidden], .hidden-note[hidden] { display: none; }
 .hidden-note { font-size: 0.78rem; color: var(--rv-text-dim); }
 .hidden-note button { text-decoration: underline; font-size: inherit; color: inherit; }
 
@@ -223,11 +225,50 @@ const STYLES = /* css */ `
      appears across the toolbar of a panel with nothing else to scroll reads as a fault. */
   .presets { overflow-x: auto; scrollbar-width: none; }
   .presets::-webkit-scrollbar { display: none; }
-  /* The presets are a whole row of their own on a phone, so their padding is a whole row's
-     worth of height. They scroll sideways rather than wrapping, so nothing here can make one
-     of them unreachable. */
-  .preset { padding: 4px 10px; font-size: 0.8rem; }
+  .preset { flex: none; padding-inline: 10px; font-size: 0.8rem; }
   .fresh { font-size: 0.72rem; }
+
+  /* Four rows, each as tall as a thumb needs: the date beside the cameras, what the list
+     shows, the range, then the filters. The spacer becomes the break after the first row. */
+  .line1 > .spacer { order: 2; flex: 0 0 100%; margin-top: -5px; }
+  .line1 > .views, .line1 > .fresh, .line1 > .icon-btn.late { order: 3; }
+  .line1 > .collapse--presets { order: 4; }
+  .line1 > .icon-btn { flex: none; }
+  .anchor--cams { order: 1; flex: 1 1 104px; min-width: 0; display: flex; justify-content: flex-end; }
+  .anchor--cams > .btn { min-width: 0; max-width: 100%; }
+  .anchor--cams > .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .anchor--cams > .btn { padding-inline: 8px; gap: 6px; }
+  .date { padding-inline: 12px 8px; white-space: nowrap; }
+  /* The words say it, and the row is short. */
+  .date > .icon:first-child, .date__long, .anchor--cams > .btn > .icon:first-child, .fresh__word { display: none; }
+  .date__short { display: inline; }
+  .fresh { flex: 1 1 50px; max-width: max-content; min-width: 0; margin-inline-start: auto; overflow: hidden; }
+  .fresh span { overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 360px) {
+  .views .preset { padding-inline: 6px; }
+  .fresh { flex-basis: 36px; }
+  .fresh span { display: none; }
+}
+
+/* The filters scroll sideways like the range presets, instead of wrapping to more rows. */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .line--filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .line--filters::-webkit-scrollbar { display: none; }
+  .line--filters > .line { flex-wrap: nowrap; flex: none; }
+  .line--filters > .chip { flex: none; }
+  /* Stays at the edge while the chips pass under it, so hidden events are never a surprise. */
+  .hidden-note { position: sticky; inset-inline-end: 0; flex: none; padding-inline-start: 10px; background: var(--rv-surface); }
+  .hidden-note span { display: none; }
+}
+
+/* A finger needs more room than a pointer, on a phone held either way. */
+@media (max-width: 700px), (pointer: coarse) {
+  .date, .preset, .chip--button, .hidden-note button { min-height: 40px; }
+  .bar .icon-btn { width: 40px; height: 40px; }
+  .anchor--cams > .btn { min-height: 40px; }
+  .chip--button { padding-inline: 12px; }
+  .hidden-note button { padding-inline: 6px; }
 }
 
 /*
@@ -320,7 +361,8 @@ export class StaminaToolbar extends HTMLElement {
       { class: "icon-btn", title: "Next", onclick: () => store.shiftDays(1) },
       icon("mdi:chevron-right")
     );
-    this._dateLabel = el("span");
+    this._dateLabel = el("span", { class: "date__long" });
+    this._dateShort = el("span", { class: "date__short" });
     this._dateBtn = el(
       "button",
       {
@@ -334,6 +376,7 @@ export class StaminaToolbar extends HTMLElement {
       },
       icon("mdi:calendar-month-outline"),
       this._dateLabel,
+      this._dateShort,
       icon("mdi:menu-down")
     );
 
@@ -363,7 +406,7 @@ export class StaminaToolbar extends HTMLElement {
     this._fresh = el("div", { class: "fresh" });
     this._refresh = el(
       "button",
-      { class: "icon-btn", title: "Refresh from the device", onclick: () => store.refresh() },
+      { class: "icon-btn late", title: "Refresh from the device", onclick: () => store.refresh() },
       icon("mdi:refresh")
     );
 
@@ -388,7 +431,7 @@ export class StaminaToolbar extends HTMLElement {
     this._learned = el(
       "button",
       {
-        class: "icon-btn",
+        class: "icon-btn late",
         title: "What these cameras have learned",
         "aria-label": "What these cameras have learned",
         onclick: (event) => {
@@ -416,12 +459,12 @@ export class StaminaToolbar extends HTMLElement {
     });
     const line1 = el(
       "div",
-      { class: "line" },
+      { class: "line line1" },
       this._prev,
       dateAnchor,
       this._next,
       presetsWrap,
-      el("div", { class: "presets" }, this._timeline, this._recordings),
+      el("div", { class: "presets views" }, this._timeline, this._recordings),
       el("div", { class: "spacer" }),
       this._fresh,
       this._refresh,
@@ -431,8 +474,18 @@ export class StaminaToolbar extends HTMLElement {
 
     // --- filters
     this._filters = el("div", { class: "line row--tight" });
-    this._unusualHost = el("span", { class: "row--tight" });
-    this._hiddenNote = el("div", { class: "hidden-note" });
+    // Built once and updated in place. Recorder updates land at any moment, and replacing one
+    // of these buttons between press and release loses the click and any keyboard focus.
+    this._unusualLabel = el("span");
+    this._unusual = el(
+      "button",
+      { class: "chip chip--button", dataset: { tone: "alert" }, onclick: () => store.toggleUnusualOnly() },
+      icon("mdi:circle-slice-8"),
+      this._unusualLabel
+    );
+    this._hiddenCount = el("span");
+    this._showAll = el("button", { text: "show all", onclick: () => store.setAllFilters(true) });
+    this._hiddenNote = el("div", { class: "hidden-note" }, this._hiddenCount, this._showAll);
     this._filterRow = el(
       "div",
       { class: "collapse collapse--filters" },
@@ -443,7 +496,7 @@ export class StaminaToolbar extends HTMLElement {
           "div",
           { class: "line line--filters" },
           this._filters,
-          this._unusualHost,
+          this._unusual,
           el("div", { class: "spacer" }),
           this._hiddenNote
         )
@@ -469,6 +522,12 @@ export class StaminaToolbar extends HTMLElement {
     this._dateLabel.textContent = store.isSingleDay
       ? formatDayLabel(store.startDate, this._locale)
       : `${formatDayLabel(store.startDate, this._locale)} – ${formatDayLabel(store.endDate, this._locale)}`;
+    // A spelled-out range would push the arrows apart on a phone.
+    const short = (iso) =>
+      parseIsoDate(iso).toLocaleDateString(this._locale, { month: "short", day: "numeric" });
+    this._dateShort.textContent = store.isSingleDay
+      ? formatDayLabel(store.startDate, this._locale, "short")
+      : `${short(store.startDate)} – ${short(store.endDate)}`;
     this._prev.disabled = !store.canShiftBack;
     this._next.disabled = !store.canShiftForward;
 
@@ -494,7 +553,7 @@ export class StaminaToolbar extends HTMLElement {
       if (age) {
         this._fresh.append(
           icon("mdi:check-circle-outline", "icon--sm"),
-          el("span", { text: `Updated ${age}` })
+          el("span", {}, el("span", { class: "fresh__word", text: "Updated " }), age)
         );
         this._fresh.title = "";
       }
@@ -542,36 +601,21 @@ export class StaminaToolbar extends HTMLElement {
     // it narrows whatever they left. Appended after them, and only once a camera in the
     // selection has enough behind it to have an opinion — a chip that can only ever return
     // nothing is worse than no chip.
-    this._unusualHost.replaceChildren();
-    if (store.relevanceEnabled) {
-      const ready = [...store.relevance.values()].some((item) => item.state === "active");
-      const chip = el(
-        "button",
-        {
-          class: "chip chip--button",
-          dataset: { tone: "alert" },
-          disabled: !ready,
-          title: ready
-            ? "Show only what is unusual for these cameras"
-            : "Still learning what is normal on these cameras",
-          onclick: () => store.toggleUnusualOnly(),
-        },
-        icon("mdi:circle-slice-8"),
-        el("span", { text: ready ? "Unusual" : "Learning…" })
-      );
-      chip.setAttribute("aria-pressed", store.unusualOnly ? "true" : "false");
-      this._unusualHost.append(chip);
-    }
+    const ready = [...store.relevance.values()].some((item) => item.state === "active");
+    this._unusual.hidden = !store.relevanceEnabled;
+    this._unusual.disabled = !ready;
+    this._unusual.title = ready
+      ? "Show only what is unusual for these cameras"
+      : "Still learning what is normal on these cameras";
+    this._unusual.setAttribute("aria-pressed", store.unusualOnly ? "true" : "false");
+    this._unusualLabel.textContent = ready ? "Unusual" : "Learning…";
 
     const total = store.totalEventCount;
     const shown = store.events.length;
-    this._hiddenNote.replaceChildren();
-    if (total > shown) {
-      this._hiddenNote.append(
-        el("span", { text: `${total - shown} hidden by filters · ` }),
-        el("button", { text: "show all", onclick: () => store.setAllFilters(true) })
-      );
-    }
+    this._hiddenNote.hidden = total <= shown;
+    this._hiddenCount.textContent = `${total - shown} hidden by filters · `;
+    // A phone shows the button without the count beside it.
+    this._showAll.setAttribute("aria-label", `show all, ${total - shown} hidden by filters`);
 
     // Popovers
     this._calPop.hidden = !this._calOpen;
@@ -594,6 +638,14 @@ export class StaminaToolbar extends HTMLElement {
     const withRecordings = store.daysWithRecordings;
     const sameMonthAsData =
       store.calendarMonth === `${year}-${month + 1}`;
+
+    // Unchanged, so leave the days alone: one may be mid-press.
+    const state = JSON.stringify([
+      year, month, isoDate(today), store.searchWindowDays, store.startDate, store.isSingleDay,
+      sameMonthAsData, [...withRecordings], this._locale,
+    ]);
+    if (state === this._calState) return;
+    this._calState = state;
 
     const first = new Date(year, month, 1);
     // Monday-first grid

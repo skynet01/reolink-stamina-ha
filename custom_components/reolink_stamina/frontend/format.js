@@ -162,7 +162,7 @@ export function addDays(date, days) {
 }
 
 /** "Today" / "Yesterday" / "Monday 3 August", for day headings. */
-export function formatDayLabel(isoValue, locale) {
+export function formatDayLabel(isoValue, locale, style = "long") {
   const date = parseIsoDate(isoValue);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -170,9 +170,9 @@ export function formatDayLabel(isoValue, locale) {
   if (diff === 0) return "Today";
   if (diff === -1) return "Yesterday";
   return date.toLocaleDateString(locale, {
-    weekday: "long",
+    weekday: style,
     day: "numeric",
-    month: "long",
+    month: style,
   });
 }
 
