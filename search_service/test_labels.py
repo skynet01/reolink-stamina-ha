@@ -16,10 +16,10 @@ class QueryKindsTest(TestCase):
             "Trucks": {"vehicle"},
             "dog in the yard": {"animal"},
             "someone at the door": {"person", "face", "doorbell"},
-            "kids with a dog": {"person", "face", "doorbell", "animal"},
+            "people with a dog": {"person", "face", "doorbell", "animal"},
             "delivery": {"package"},
             "visitor": {"doorbell"},
-            "kids playing with rc truck": {"person", "face", "doorbell"},
+            "person playing with rc truck": {"person", "face", "doorbell"},
             "toy car": set(),
             "remote control car": set(),
             "rain at night": set(),
@@ -40,5 +40,11 @@ class QueryKindsTest(TestCase):
             prompt, kind = arrival_query(text)
             self.assertEqual(kind, "package")
             self.assertIn("package", prompt)
+        for text, prompt in {
+            "Amazon delivered": "Amazon courier delivering a package",
+            "the car pulled in": "car arriving home",
+            "blue package delivered": "blue package delivered",
+        }.items():
+            self.assertEqual(arrival_query(text)[0], prompt)
         self.assertEqual(arrival_query("white van arriving"), ("white van arriving", "vehicle"))
         self.assertEqual(arrival_query("toy car"), ("toy car", None))

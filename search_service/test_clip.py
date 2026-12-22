@@ -35,7 +35,7 @@ class QueryExpansionTest(TestCase):
     def test_rc_is_spelled_out(self):
         """CLIP reads the abbreviation poorly, so only the long form is encoded."""
         for query, expected in {
-            "kids playing with rc truck": "kids playing with remote controlled toy truck",
+            "person playing with rc truck": "person playing with remote controlled toy truck",
             "RC car": "remote controlled toy car",
             "r/c buggy": "remote controlled toy buggy",
             "rc toy truck": "remote controlled toy truck",

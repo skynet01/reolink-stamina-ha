@@ -35,7 +35,7 @@ Kind = Annotated[str, StringConstraints(pattern=KIND.pattern)]
 # 0: one float32 whole-frame vector. 1: float16 rows, the whole frame then its crops.
 _LAYOUT = 1
 # Robust z-score, per query, that a frame must reach to count as a match without a label.
-# Measured on real footage: nonsense queries peaked at 3.4, true cats scored about 5.
+# Measured on sample frames: nonsense queries peaked at 3.4, true matches scored about 5.
 _MATCH_Z = 4.5
 # The z-score needs a population. Below this many frames every result stays unjudged.
 _MIN_POPULATION = 30
@@ -195,15 +195,20 @@ class _Scale:
         return (score - self.median) / self.spread
 
 
-def _arrival_bonus(kind: str, at: int, score: float, kinds: set[str], prior: tuple | None) -> float:
+def _arrival_bonus(
+    kind: str, at: int, score: float, kinds: set[str], prior: tuple | None, people: bool = False
+) -> float:
     """Rank a new detection above a lingering object, without changing confidence."""
     # A person already beside a vehicle often means loading or leaving. For a
-    # package, a person in the same or preceding frame supports a drop-off.
+    # package, a person in the same or preceding frame supports a drop-off. A search
+    # that names people is looking for them, so they never count against it.
     nearby = prior is not None and 0 < at - prior[0] <= 120
     person = "person" in kinds or (nearby and "person" in prior[2])
     bonus = 0.0
-    if person:
-        bonus = 0.5 if kind == "package" else -1.0
+    if person and kind == "package":
+        bonus = 0.5
+    elif person and not people:
+        bonus = -1.0
     if nearby:
         _, before, previous = prior
         if kind in previous:
@@ -313,7 +318,8 @@ class _Index:
         with self.encoding:
             text = self.model.text(prompt)
             query = text - self.model.neutral()
-        wanted = {arrival} if arrival else query_kinds(request.query)
+        # "Delivery person" asks about a package and a person, so keep every kind it names.
+        wanted = query_kinds(request.query) | ({arrival} if arrival else set())
 
         def scores(vectors: np.ndarray) -> tuple[float, float | None]:
             values = vectors @ query
@@ -374,7 +380,7 @@ class _Index:
                         # A strong still of a parked car says little about arrival.
                         # For confirmed objects, give the sequence equal weight.
                         rank = z * (0.5 if labelled else 1.0)
-                        rank += _arrival_bonus(arrival, at, z, kinds, prior)
+                        rank += _arrival_bonus(arrival, at, z, kinds, prior, "person" in wanted)
                         if prior is None or at > prior[0]:
                             previous[window.camera] = (at, z, kinds)
                     candidate = (labelled, rank, z, at, sorted(kinds))
@@ -414,6 +420,8 @@ class _Index:
                 for start in range(0, len(frames), _VERIFY_STEP):
                     batch = matches[start : start + _VERIFY_STEP]
                     seconds = deadline - monotonic()
+                    if seconds <= 0:
+                        break
                     self._verify(request, batch, frames[start : start + _VERIFY_STEP], seconds)
                     answers = [_answer(match) for match in batch]
                     # Silence means no model is reachable, so another round would be too.

@@ -4,7 +4,7 @@ Select cameras, dates and detection types on the timeline. Open **Search footage
 
 “Cat in the morning” searches for a cat between 5 a.m. and noon in Home Assistant's time zone. Try “before 7:30”, “after 10pm” or “between 3 and 5pm” to narrow the time. Use the date picker for specific days. Dawn and dusk use fixed hours. For a recording that overlaps two separate time ranges, search uses the longer overlap.
 
-“Kids playing with RC truck” expands RC to “remote controlled toy”. A small toy or an action that happens between snapshots may be missing.
+“Person playing with RC truck” expands RC to “remote controlled toy”. A small toy or an action that happens between snapshots may be missing.
 
 Words for something a Reolink camera detects put those detections first. Car, truck, van, SUV and vehicle match vehicle detections. Dog, cat, pet and animal match animals. Person, man, woman, kid and someone match people, faces and doorbell visitors. Package, parcel and delivery match packages. Results within each group keep the CLIP order. A search without these words, such as “snow on the lawn”, relies on CLIP alone. The labels come from the camera's detection sensors as recorded by Stamina, so snapshots indexed before this feature get them too.
 

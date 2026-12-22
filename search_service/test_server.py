@@ -10,6 +10,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import time
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -17,7 +18,7 @@ import numpy as np
 from PIL import Image
 from starlette.testclient import TestClient
 
-from search_service.server import _vectors, create_app
+from search_service.server import _arrival_bonus, _vectors, create_app
 
 _TOKEN = "x" * 32
 _HEADERS = {"authorization": f"Bearer {_TOKEN}"}
@@ -102,6 +103,43 @@ class SearchTest(TestCase):
         self._add(t + 5, "red", camera="other", kinds=["vehicle"])
         hits = self._search([_window(t, t), _window(t, t + 5, "other")], query="car arrive")
         self.assertEqual(hits["matches"][0]["at"], t + 5)
+
+    def test_arrival_keeps_every_kind_named(self):
+        """A delivery person is still a person, and people in the search are not a penalty."""
+        t = self.at
+        self._add(t, "blue", kinds=["person"])
+        for query in ("delivery person", "someone dropped off a package"):
+            hit = self._search([_window(t, t)], query=query)["matches"][0]
+            self.assertTrue(hit["label"], query)
+        self.assertFalse(self._search([_window(t, t)], query="package")["matches"][0]["label"])
+        self._add(t + 1, "red", kinds=["vehicle"])
+        # Equal scores keep camera order, so the frame with people leads unless it is penalized.
+        self._add(t + 1, "red", camera="back", kinds=["vehicle", "person"])
+        windows = [_window(t + 1, t + 1), _window(t + 1, t + 1, "back")]
+        for query, first in (("car arriving", "front"), ("people arriving in a car", "back")):
+            hits = self._search(windows, query=query)["matches"]
+            self.assertTrue(hits[0]["id"].startswith(first), query)
+
+    def test_arrival_bonus(self):
+        """Pin each term of the arrival ranking."""
+        empty = (0, 1.0, set())
+        for case, expected in (
+            (("package", 10, 1.0, {"package", "person"}, None), 0.5),
+            (("vehicle", 10, 1.0, {"vehicle", "person"}, None), -1.0),
+            (("vehicle", 10, 1.0, {"vehicle", "person"}, None, True), 0.0),
+            (("vehicle", 10, 1.0, {"vehicle"}, None), 0.0),
+            # A person in the frame before, and the same object lingering.
+            (("package", 10, 1.0, {"package"}, (0, 1.0, {"person"})), 0.5),
+            (("package", 10, 1.0, {"package"}, (0, 1.0, {"package"})), -1.0),
+            # Without labels the rise in similarity counts, up to half a point.
+            (("vehicle", 10, 1.25, set(), empty), 0.25),
+            (("vehicle", 10, 9.0, set(), empty), 0.5),
+            (("vehicle", 10, -9.0, set(), empty), -0.5),
+            # Frames more than two minutes apart are unrelated.
+            (("vehicle", 120, 9.0, set(), empty), 0.5),
+            (("vehicle", 121, 9.0, set(), empty), 0.0),
+        ):
+            self.assertEqual(_arrival_bonus(*case), expected, case)
 
     def test_status(self):
         """Only the paired client can check whether Cloudflare is configured."""
@@ -232,6 +270,13 @@ class SearchTest(TestCase):
         ):
             self._search(windows, True)
         self.assertEqual([call.args[3] for call in verify.call_args_list], [100, 10])
+        # With no time left the second round never starts.
+        with (
+            patch("search_service.server.monotonic", side_effect=[0, 0, 100]),
+            patch.object(index, "_verify", wraps=index._verify) as verify,
+        ):
+            self._search(windows, True)
+        verify.assert_called_once()
 
     def test_warm(self):
         """Load the model for a signed-in caller only."""
@@ -383,7 +428,9 @@ class SearchTest(TestCase):
         self._add(self.at)
         index = self.client.app.state.index
         with patch("search_service.server.time", return_value=self.at + 86401):
-            index._verify(None, [{"at": self.at}], [b"expired"])
+            index._verify(
+                SimpleNamespace(query="red", allow_cloud=False), [{"at": self.at}], [b"expired"]
+            )
         self.vision.describe.assert_not_called()
         with patch("search_service.server.time", return_value=self.at + 86400) as clock:
 
