@@ -19,6 +19,7 @@ from PIL import Image
 from starlette.testclient import TestClient
 
 from search_service.server import _arrival_bonus, _vectors, create_app
+from search_service.zoom import Found
 
 _TOKEN = "x" * 32
 _HEADERS = {"authorization": f"Bearer {_TOKEN}"}
@@ -70,6 +71,7 @@ class SearchTest(TestCase):
         model.image.side_effect = _encode
         model.text.return_value = _axis(1)
         model.neutral.return_value = _axis()
+        self.enterContext(patch("search_service.server.load", return_value=None))
         self.client = self.enterContext(TestClient(create_app(), headers=_HEADERS))
         self.at = int(time()) - 100
 
@@ -537,3 +539,155 @@ class SearchTest(TestCase):
         self.assertIsNone(empty)
         self.assertIsNone(quiet)
         self.assertEqual(self.client.post("/novelty", json={"spans": [["x"]]}).status_code, 400)
+
+    def _thumbs(self, *spans, days=1, images=True):
+        windows = [{"camera": "front", "start": start, "end": end} for start, end in spans]
+        reply = self.client.post(
+            "/thumbs", json={"windows": windows, "keep_days": days, "images": images}
+        )
+        return reply.json()["thumbs"]
+
+    def _still(self, at, *box):
+        """Return a plain scene, with a bright thing in it at `box` when one is given."""
+        raw = BytesIO()
+        image = Image.new("RGB", (640, 360), (60, 60, 60))
+        if box:
+            image.paste((250, 250, 250), box)
+        image.save(raw, "JPEG")
+        return {"at": at, "image": b64encode(raw.getvalue()).decode()}
+
+    def test_a_small_picture_per_recording(self):
+        """A detection snapshot serves as one, and the copy has a retention of its own."""
+        at = self.at
+        self._add(at)
+        none, some = self._thumbs((at - 50, at - 10), (at - 5, at + 5))
+        self.assertIsNone(none)
+        self.assertEqual(some["at"], at)
+        with Image.open(BytesIO(b64decode(some["jpeg"]))) as image:
+            self.assertEqual(image.size, (192, 144))
+        self.assertEqual(self._thumbs((at - 5, at + 5), images=False), [{"at": at}])
+        # The copy is not a second image to search.
+        self.assertEqual(self._search([_window(at - 5, at + 5)])["indexed"], 1)
+        index = self.client.app.state.index
+        # The snapshot expires, the picture stays for as long as Home Assistant asked.
+        with patch("search_service.server.time", return_value=time() + 2 * 86400):
+            self.assertEqual(self._thumbs((at, at), days=7, images=False), [{"at": at}])
+            index.expire()
+            self.assertEqual(self._thumbs((at, at), days=7, images=False), [{"at": at}])
+            self.assertEqual(self._thumbs((at, at), images=False), [None])
+            index.expire()
+            self.assertEqual(self._thumbs((at, at), days=7, images=False), [None])
+
+    def test_nothing_is_copied_when_thumbnails_are_off(self):
+        """Snapshots still show, without being stored a second time."""
+        self._add(self.at)
+        self.assertEqual(self._thumbs((self.at, self.at), days=0)[0]["at"], self.at)
+        with closing(sqlite3.connect(self.folder / "frames.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM thumbs").fetchone(), (0,))
+
+    def test_the_still_that_shows_something_is_kept(self):
+        """Out of several stills of a recording, the one unlike the empty scene."""
+        at = self.at
+
+        def add(*stills, days=1):
+            return self.client.post(
+                "/thumb", json={"camera": "front", "stills": stills, "keep_days": days}
+            )
+
+        empty = [self._still(at + n) for n in range(5)]
+        visitor = self._still(at + 9, 400, 100, 480, 300)
+        self.assertEqual(add(*empty[:3], visitor, *empty[3:]).json(), {"at": at + 9})
+        self.assertEqual(self._thumbs((at, at + 20), images=False), [{"at": at + 9}])
+        # The light going on changes all of the picture, which is not something happening.
+        lit = _frame(at + 7, "white")
+        lit = {"at": at + 7, "image": lit["image"]}
+        self.assertEqual(add(*empty, lit).json(), {"at": at})
+        self.assertEqual(add(visitor).json(), {"at": at + 9})
+        self.assertEqual(add().status_code, 400)
+        self.assertEqual(add(self._still(int(time()) + 900)).status_code, 400)
+        self.assertEqual(add({"at": at, "image": "nope"}).status_code, 400)
+        self.assertEqual(add(visitor, days=31).status_code, 400)
+        # Older than what is kept: accepted and dropped, never an error.
+        self.assertEqual(add(self._still(at - 90000)).json(), {"at": at - 90000})
+        self.assertEqual(self._thumbs((at - 90000, at - 90000), days=1), [None])
+
+    def _detect(self, image, score=0.4):
+        """Find the bright thing `_still` draws."""
+        bright = np.asarray(image.convert("L")) > 200
+        if not bright.any():
+            return []
+        rows, columns = np.where(bright)
+        height, width = bright.shape
+        box = (
+            columns.min() / width,
+            rows.min() / height,
+            (columns.max() + 1) / width,
+            (rows.max() + 1) / height,
+        )
+        return [Found("person", 0.9, tuple(map(float, box)))]
+
+    def test_a_close_up_of_what_set_it_off(self):
+        """The list gets the close-up, the player the whole scene, from either source."""
+        index, at = self.client.app.state.index, self.at
+        old = self._still(at - 60)
+        self.client.post("/thumb", json={"camera": "front", "stills": [old], "keep_days": 1})
+        index.detector = self._detect
+        # A picture from before the detector still shows, but counts as missing.
+        self.assertEqual(self._thumbs((at - 60, at - 60))[0]["at"], at - 60)
+        self.assertEqual(self._thumbs((at - 60, at - 60), images=False), [None])
+        still = self._still(at - 58, 400, 100, 480, 300)
+        body = {"camera": "front", "stills": [still], "keep_days": 1, "kinds": ["person"]}
+        self.assertEqual(self.client.post("/thumb", json=body).json(), {"at": at - 58})
+        span = (at - 60, at - 50)
+        self.assertEqual(self._thumbs(span, images=False), [{"at": at - 58}])
+        self.assertTrue(self._thumbs(span)[0]["zoomed"])
+
+        def light(whole):
+            windows = [{"camera": "front", "start": at - 60, "end": at - 50}]
+            body = {"windows": windows, "keep_days": 1, "whole": whole}
+            reply = self.client.post("/thumbs", json=body).json()
+            self.assertTrue(reply["zoom"])
+            with Image.open(BytesIO(b64decode(reply["thumbs"][0]["jpeg"]))) as image:
+                self.assertEqual(image.size, (192, 108))
+                return (np.asarray(image.convert("L")) > 200).mean()
+
+        self.assertGreater(light(False), 1.5 * light(True))
+
+        # A snapshot is cropped as it arrives, and shows for as long as it is searchable.
+        frame = {**self._still(at, 400, 100, 480, 300), "camera": "front", "kinds": ["person"]}
+        self.assertEqual(self.client.post("/index", json=frame).json(), {"indexed": True})
+        self.assertTrue(self._thumbs((at, at), days=0)[0]["zoomed"])
+        index.expire()
+        self.assertTrue(self._thumbs((at, at), days=0)[0]["zoomed"])
+        with patch("search_service.server.time", return_value=time() + 2 * 86400):
+            self.assertEqual(self._thumbs((at, at)), [None])
+            index.expire()
+        with closing(sqlite3.connect(self.folder / "frames.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM thumbs").fetchone(), (0,))
+
+    def test_what_a_camera_always_shows_is_left_out(self):
+        """Learned from its other snapshots, which are looked at once."""
+        index = self.client.app.state.index
+        index.retention = 7 * 86400
+        now = self.at
+        for hours in range(6):
+            still = self._still(now - 7200 * (hours + 1), 400, 100, 480, 300)
+            self.client.post("/index", json={**still, "camera": "front"})
+        looks = []
+
+        def detect(image, **score):
+            looks.append(image.size)
+            return self._detect(image)
+
+        index.detector = detect
+        body = {"camera": "front", "keep_days": 1}
+        for count in (7, 1):
+            looks.clear()
+            still = self._still(now, 400, 100, 480, 300)
+            self.client.post("/thumb", json={**body, "stills": [still]})
+            self.assertEqual(len(looks), count)
+            self.assertFalse(self._thumbs((now, now))[0]["zoomed"])
+        self.client.post(
+            "/thumb", json={**body, "stills": [self._still(now + 5, 40, 100, 90, 200)]}
+        )
+        self.assertTrue(self._thumbs((now + 5, now + 5))[0]["zoomed"])

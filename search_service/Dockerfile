@@ -6,9 +6,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && useradd -m -u 10001 stamina && install -d -o stamina -g stamina /data /models
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY __init__.py clip.py search_service/
+COPY __init__.py clip.py zoom.py search_service/
 USER stamina
-RUN python -c 'from search_service.clip import Clip; Clip()'
+RUN python -c 'from search_service.clip import Clip; from search_service.zoom import Detector; Clip(); Detector()'
 ENV HF_HUB_OFFLINE=1
 COPY server.py vision.py labels.py start.py search_service/
 USER root

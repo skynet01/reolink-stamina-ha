@@ -62,6 +62,7 @@ const seeks = [];
 let finishHistory;
 const history = new Promise((resolve) => { finishHistory = resolve; });
 const player = Object.assign(Object.create(EventPlayer.prototype), {
+  _poster: {},
   _built: true, _zoom: { reset() {} }, _scrub: { reset() {} },
   _current: {}, _total: {}, _preferredStream: () => "sub", _renderChrome() {},
   _api: { detections: () => history },

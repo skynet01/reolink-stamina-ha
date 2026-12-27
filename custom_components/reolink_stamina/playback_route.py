@@ -42,9 +42,12 @@ from __future__ import annotations
 
 import asyncio
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
 import re
+import time
 from typing import Any, Final, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
@@ -85,6 +88,7 @@ STREAM_TIMEOUT: Final = ClientTimeout(total=None, sock_connect=15, sock_read=60)
 PROBE_SECONDS: Final = 15
 
 _ROUTES_KEY: Final = "reolink_stamina_playback_routes"
+_WATCH_KEY: Final = "reolink_stamina_watching"
 
 
 class PlaybackRouteError(HomeAssistantError):
@@ -183,6 +187,48 @@ def async_forget_routes(hass: HomeAssistant) -> None:
 def async_all_routes(hass: HomeAssistant) -> dict[str, str]:
     """Return every remembered route, for diagnostics."""
     return dict(hass.data.get(_ROUTES_KEY, {}))
+
+
+# ------------------------------------------------------------------ is anybody watching
+
+
+@dataclass(slots=True)
+class _Watching:
+    """How many recordings are playing, and when one last was."""
+
+    open: int = 0
+    last: float = float("-inf")
+
+
+@callback
+def async_note_playback(hass: HomeAssistant) -> None:
+    """Remember that somebody is about to watch, or just was."""
+    hass.data.setdefault(_WATCH_KEY, _Watching()).last = time.monotonic()
+
+
+@contextmanager
+def async_watching(hass: HomeAssistant) -> Iterator[None]:
+    """Count a recording as being watched for as long as it is piped."""
+    async_note_playback(hass)
+    watching = hass.data[_WATCH_KEY]
+    watching.open += 1
+    try:
+        yield
+    finally:
+        watching.open -= 1
+        watching.last = time.monotonic()
+
+
+@callback
+def async_seconds_unwatched(hass: HomeAssistant) -> float:
+    """Return how long nobody has been watching, which is 0 while somebody is.
+
+    For work that can wait. A recorder serves only a few playbacks at once.
+    """
+    watching = hass.data.get(_WATCH_KEY)
+    if watching is None:
+        return float("inf")
+    return 0.0 if watching.open else time.monotonic() - watching.last
 
 
 @callback

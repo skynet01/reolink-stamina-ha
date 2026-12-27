@@ -215,6 +215,11 @@ class RestreamManager:
         # means running each candidate, and the slot has to stay claimable while that happens.
         self.encoder_lock = asyncio.Lock()
 
+    @property
+    def busy(self) -> bool:
+        """Whether a recording is being converted for somebody right now."""
+        return self._current is not None
+
     async def async_claim(self, stream: _Stream) -> None:
         """Take the slot for `stream`, stopping whatever held it."""
         async with self._lock:

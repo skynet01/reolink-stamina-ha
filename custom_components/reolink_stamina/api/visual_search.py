@@ -20,6 +20,8 @@ from ..search_settings import (
     CONF_CLOUD,
     CONF_EXTERNAL,
     CONF_NOVELTY,
+    CONF_THUMB_DAYS,
+    MAX_THUMB_DAYS,
     check_service,
     search_defaults,
     search_options,
@@ -31,6 +33,7 @@ from ..visual_search import (
     CONF_URL,
     async_detection_spans,
     async_example_spans,
+    recording_rows,
     recording_windows,
 )
 from .relevance import _camera_names
@@ -122,6 +125,7 @@ async def ws_visual_search_warm(
             vol.Required(CONF_EXTERNAL): bool,
             vol.Required(CONF_CLOUD): bool,
             vol.Optional(CONF_NOVELTY): bool,
+            vol.Optional(CONF_THUMB_DAYS): vol.All(int, vol.Range(min=0, max=MAX_THUMB_DAYS)),
             vol.Optional(CONF_URL): vol.All(str, vol.Length(max=1024)),
             vol.Optional(CONF_TOKEN): vol.All(str, vol.Length(max=256)),
             # HA redacts "token" in websocket error logs. Keep the old key for cached panels.
@@ -297,3 +301,123 @@ async def ws_learned_examples(
             ]
         },
     )
+
+
+# One screen of rows. The service takes eight groups a request.
+THUMBNAIL_EVENTS = 16
+_THUMBNAIL_GROUPS = 8
+_THUMBNAIL_SECONDS = 10
+
+
+async def _thumbnails(search: Any, windows: list[dict[str, Any]]) -> dict[str, str]:
+    """Return the first still inside each of these rows, by row id."""
+    batch = {str(index): window for index, window in enumerate(windows)}
+    result = await search.post(
+        "examples",
+        {
+            "groups": [
+                {"id": key, "spans": [[w["camera"], w["start"], w["end"]]]}
+                for key, w in batch.items()
+            ],
+            "limit": 1,
+        },
+    )
+    images: dict[str, str] = {}
+    for group in result["groups"]:
+        window = batch[group["id"]]
+        for image in group["images"]:
+            if (
+                isinstance(image, dict)
+                and image.get("camera") == window["camera"]
+                and (src := _picture(window, image))
+            ):
+                images[window["id"]] = src
+    return images
+
+
+def _picture(window: dict[str, Any], image: dict[str, Any]) -> str | None:
+    """Return an inline JPEG, if it is one and was taken during this recording."""
+    camera = window["camera"]
+    if not _valid_image({**image, "camera": camera}, [camera]) or not (
+        window["start"] <= image["at"] <= window["end"]
+    ):
+        return None
+    return f"data:image/jpeg;base64,{image['jpeg']}"
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/thumbnails",
+        vol.Required("events"): vol.All(
+            [vol.All(str, vol.Length(max=256))], vol.Length(min=1, max=THUMBNAIL_EVENTS)
+        ),
+        # The whole scene, from the search snapshot if there is one because that is twice as
+        # wide, for the player to show while a clip opens.
+        vol.Optional("large", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_thumbnails(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the saved picture inside each of these rows, for the rows that have one.
+
+    Admin-only and only with AI search on, like every other use of the stills. `coming` lists
+    the rows whose picture is about to be taken from the recording, so the panel can ask
+    again, and `zoomed` those whose picture is a close-up. Only a picture from within the row
+    counts: in continuous footage one from just before it belongs to the row before.
+    """
+    data = _access(hass, connection, msg)
+    if data is None:
+        return
+    if not connection.user.is_admin or data.search is None:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Thumbnails unavailable"
+        )
+        return
+    rows = recording_rows(
+        data.cache, data.options.browse_stream, msg["events"], set(_camera_names(hass))
+    )
+    windows = [window for window, _ in rows]
+    images: dict[str, str] = {}
+    try:
+        async with asyncio.timeout(_THUMBNAIL_SECONDS):
+            if windows and not msg["large"] and data.thumbnails is not None:
+                found = await data.thumbnails.pictures(windows)
+                if found is not None:
+                    for window, image in zip(windows, found, strict=True):
+                        if image and (src := _picture(window, image)):
+                            images[window["id"]] = src
+                    coming = data.thumbnails.want(
+                        [row for row in rows if row[0]["id"] not in images]
+                    )
+                    zoomed = [
+                        window["id"]
+                        for window, image in zip(windows, found, strict=True)
+                        if window["id"] in images and image.get("zoomed")
+                    ]
+                    connection.send_result(
+                        msg["id"], {"images": images, "coming": coming, "zoomed": zoomed}
+                    )
+                    return
+            # Side by side: a full screen of rows is two requests, and neither needs the other.
+            for found in await asyncio.gather(
+                *(
+                    _thumbnails(data.search, windows[first : first + _THUMBNAIL_GROUPS])
+                    for first in range(0, len(windows), _THUMBNAIL_GROUPS)
+                )
+            ):
+                images.update(found)
+            missing = [window for window in windows if window["id"] not in images]
+            if missing and msg["large"] and data.thumbnails is not None:
+                for window, image in zip(
+                    missing, await data.thumbnails.pictures(missing, whole=True) or [], strict=False
+                ):
+                    if image and (src := _picture(window, image)):
+                        images[window["id"]] = src
+    except (TimeoutError, ClientError, ValueError, KeyError, TypeError):
+        connection.send_error(
+            msg["id"], "search_unavailable", "Check the visual search service and token."
+        )
+        return
+    connection.send_result(msg["id"], {"images": images})

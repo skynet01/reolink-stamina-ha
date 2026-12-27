@@ -95,6 +95,7 @@ from .restream import (
     async_shutdown as async_shutdown_restreams,
     async_sweep_sessions,
 )
+from .thumbnails import Thumbnails
 from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, VisualSearch, valid_endpoint
 
 _LOGGER = logging.getLogger(__name__)
@@ -186,6 +187,7 @@ class StaminaData:
     syncers: dict[str, NvrSyncer] = field(default_factory=dict)
     relevance: RelevanceRuntime | None = None
     search: VisualSearch | None = None
+    thumbnails: Thumbnails | None = None
 
 
 def _frontend_fingerprint(path: Path) -> str:
@@ -229,6 +231,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ):
         data.search = VisualSearch(hass, entry, normality=data.relevance.analysis)
         data.relevance.watcher.on_detection = data.search.detection
+        data.thumbnails = Thumbnails(hass, entry, data.search, cache, options)
+        data.thumbnails.start()
 
     # Whatever an earlier run left behind in the temporary directory. A conversion that was
     # playing when Home Assistant stopped does not get the chance to clean up after itself.

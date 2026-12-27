@@ -20,6 +20,10 @@ export const OVERLAY_STYLES = /* css */ `
   background: rgba(0, 0, 0, 0.45);
   gap: 10px;
 }
+/* The picture kept of the event stands in until the clip draws its own. */
+.poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.poster[hidden] { display: none; }
+.poster:not([hidden]) ~ .overlay { background: rgba(0, 0, 0, 0.25); }
 .overlay[hidden] { display: none; }
 .overlay__box { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 40ch; }
 .overlay__text { font-size: 0.88rem; line-height: 1.5; opacity: 0.9; }

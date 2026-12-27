@@ -64,7 +64,7 @@ export const FEATURES = [
       "recognising anything. Stays on this machine, and needs a week or so before it can " +
       "say anything.",
     where:
-      "Marked rows appear in the timeline. What else it counts, how much it marks, and " +
+      "Marked rows appear in the timeline: tap the mark to read why. What else it counts, how much it marks, and " +
       "which cameras it compares are in <b>Configure</b>.",
   },
   {

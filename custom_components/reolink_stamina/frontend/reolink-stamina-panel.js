@@ -421,6 +421,7 @@ class ReolinkStaminaPanel extends HTMLElement {
       this._relevance.open(event.detail.event);
     });
     this._player = el("reolink-event-player");
+    this._player.picture = (event) => this._list.picture(event);
     this._playerPane = el("div", { class: "pane-player", hidden: true }, this._player);
 
     // The divider between them. A separator rather than a decoration, so it can be moved from

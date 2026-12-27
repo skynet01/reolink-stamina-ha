@@ -28,6 +28,11 @@ const guides = {
   ],
 };
 
+/** How far back recordings get a picture, in days. */
+const THUMB_DAYS = [
+  [0, "Detections only"], [1, "1 day"], [3, "3 days"], [7, "7 days"], [14, "14 days"], [30, "30 days"],
+];
+
 const cloudLink = (text, href) => el("a", { text, href, target:"_blank", rel:"noopener noreferrer" });
 const workers = () => cloudLink("Workers AI", USAGE_URL);
 
@@ -93,6 +98,9 @@ header, .option, footer { display:flex; align-items:center; justify-content:spac
 header { margin-bottom:8px; }
 .option { min-height:46px; border-top:1px solid var(--rv-line); }
 .option label { cursor:pointer; flex:1; display:flex; align-items:center; gap:10px; min-height:42px; font-weight:600; }
+.option select { flex:none; min-height:36px; margin:6px 0; max-width:50%; background:var(--rv-surface-sunken); color:inherit;
+  border:1px solid var(--rv-line); border-radius:var(--rv-radius-sm); font:inherit; padding:6px 8px; }
+.option + .hint--flush { margin-left:0; }
 .hint { margin:-4px 0 10px 27px; line-height:1.4; }
 .hints { line-height:1.4; }
 .hints { padding-left:16px; margin:4px 0 0; }
@@ -152,7 +160,12 @@ class SearchSettings extends HTMLElement {
         this._test = el("button", {type:"button", class:"btn", text:"Test", onclick:()=>this._runTest()}),
         this._tested = el("span", {role:"status"})));
     this._cloudHints = el("div");
+    this._days = el("select", {id:"thumb-days"});
+    this._thumbs = el("div", {},
+      el("div", {class:"option"}, el("label", {for:"thumb-days", text:"Thumbnails go back"}), this._days),
+      el("p", {class:"hint hint--flush small dim", text:"A recording without a snapshot gets a small picture from its own footage. These are a few KB each and made one at a time, while nobody is watching."}));
     this._details = el("div", {},
+      this._thumbs,
       option("search_external", "Host AI search processing externally"),
       el("p", {class:"hint small dim"}, "Run the search engine in Docker on another always-on computer, for example when Home Assistant runs on a Pi that is too slow. It still stays on your network. ",
         cloudLink("Setup guide", SEARCH_SETUP_URL)),
@@ -257,6 +270,12 @@ class SearchSettings extends HTMLElement {
     let values;
     try { values = await this._request(); } catch { navigate(); return; }
     for (const [key,input] of Object.entries(this._inputs)) input.checked = values[key];
+    // Home Assistant does not know this one until it restarts after an update.
+    this._thumbs.hidden = values.thumb_days === undefined;
+    const days = THUMB_DAYS.some(([value]) => value === values.thumb_days) ? THUMB_DAYS
+      : [...THUMB_DAYS, [values.thumb_days, `${values.thumb_days} days`]].sort((a, b) => a[0] - b[0]);
+    this._days.replaceChildren(...days.map(([value, text]) => el("option", {value, text})));
+    this._days.value = values.thumb_days;
     this._configured = values.cloud_configured;
     this._cloudHints.replaceChildren(cloudHints(values.cloud_daily_limit));
     this._savedExternal = values.search_external;
@@ -269,6 +288,7 @@ class SearchSettings extends HTMLElement {
 
   async _submit() {
     const fields = Object.fromEntries(Object.entries(this._inputs).map(([key,input])=>[key,input.checked]));
+    if (!this._thumbs.hidden) fields.thumb_days = Number(this._days.value);
     if (!this._fields.hidden) {
       fields.search_url = this._url.value;
       fields.token = this._token.value;

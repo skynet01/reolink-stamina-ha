@@ -8,6 +8,7 @@
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
 import { SHARED } from "../theme.js";
+import { THUMB_STYLES, Thumbs, setThumb, thumbBox, thumbsNote } from "../thumbs.js";
 import {
   formatAge,
   formatDayLabel,
@@ -269,8 +270,32 @@ export class EventList extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    adoptStyles(this.shadowRoot, SHARED + STYLES);
+    adoptStyles(this.shadowRoot, SHARED + STYLES + THUMB_STYLES);
     this._built = false;
+    this._thumbs = new Thumbs({
+      fetch: (ids) => this._store.api.thumbnails(ids),
+      visible: () => this._visibleEvents(),
+      near: () => this._nearEvents(),
+      changed: () => this._paintThumbs(),
+    });
+    this._onScroll = () => this._withThumbs && this._thumbs.poke();
+  }
+
+  /** All the camera saw, where the list already has that. A close-up would not match the video. */
+  picture(event) {
+    return (!this._thumbs.zoomed(event) && this._thumbs.get(event)) || null;
+  }
+
+  connectedCallback() {
+    this.addEventListener("scroll", this._onScroll, { passive: true });
+    this._resize ??= new ResizeObserver(this._onScroll);
+    this._resize.observe(this);
+  }
+
+  disconnectedCallback() {
+    this.removeEventListener("scroll", this._onScroll);
+    this._resize?.disconnect();
+    this._thumbs.stop();
   }
 
   set store(store) {
@@ -376,6 +401,14 @@ export class EventList extends HTMLElement {
       );
     }
 
+    const noThumbs = store.thumbnails ? thumbsNote(store) : "";
+    if (noThumbs) {
+      this._notices.append(
+        el("div", { class: "notice" }, icon("mdi:image-off-outline"), el("span", { text: noThumbs }))
+      );
+    }
+    this._withThumbs = store.thumbnails && Boolean(store.options.visual_search);
+
     // --- first load and empty states
     const groups = store.eventsByDay;
     this._stateHost.replaceChildren();
@@ -447,6 +480,50 @@ export class EventList extends HTMLElement {
       (node, item) =>
         item.type === "day" ? this._updateDay(node, item.group) : this._updateEvent(node, item.event)
     );
+    if (this._withThumbs) this._thumbs.poke();
+  }
+
+  // -------------------------------------------------------------- thumbnails
+
+  /** The rows on screen, plus `reach` pixels either side. */
+  _visibleEvents(reach = 80) {
+    if (!this._withThumbs || !this.clientHeight) return [];
+    const { top, bottom } = this.getBoundingClientRect();
+    const rows = this._list.children;
+    let first = 0;
+    for (let last = rows.length; first < last; ) {
+      const middle = (first + last) >> 1;
+      if (rows[middle].getBoundingClientRect().bottom < top - reach) first = middle + 1;
+      else last = middle;
+    }
+    const events = [];
+    for (let at = first; at < rows.length; at += 1) {
+      if (rows[at].getBoundingClientRect().top > bottom + reach) break;
+      if (rows[at].__event) events.push(rows[at].__event);
+    }
+    return events;
+  }
+
+  /** A screen and a half either side of those, the way down first: that is how a list is read. */
+  _nearEvents() {
+    const near = this._visibleEvents(this.clientHeight * 1.5);
+    const below = near.indexOf(this._visibleEvents().at(-1)) + 1;
+    return [...near.slice(below), ...near.slice(0, below).reverse()];
+  }
+
+  _paintThumbs() {
+    for (const node of this._list.children) if (node.__event) this._updateThumb(node, node.__event);
+  }
+
+  _updateThumb(node, event) {
+    const refs = node.__refs;
+    if (!this._withThumbs) {
+      refs.thumb?.remove();
+      refs.thumb = null;
+      return;
+    }
+    if (!refs.thumb) node.prepend((refs.thumb = thumbBox()));
+    setThumb(refs.thumb, this._thumbs.get(event));
   }
 
   _empty(iconName, title, body) {
@@ -530,6 +607,8 @@ export class EventList extends HTMLElement {
   _updateEvent(node, event) {
     const refs = node.__refs;
     const store = this._store;
+    node.__event = event;
+    this._updateThumb(node, event);
 
     // Leading mark reflects the most significant trigger.
     const kinds = store.eventKinds(event);

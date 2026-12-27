@@ -121,6 +121,15 @@ else
   printf '  skipped (node not installed)\n'
 fi
 
+step "Thumbnails"
+# Which rows ask for a picture and when, with the clock injected, so a fast scroll and a search
+# host that is down can be tried without either.
+if command -v node >/dev/null 2>&1; then
+  if node tests/frontend/test_thumbs.mjs; then ok "thumbnails"; else bad "thumbnails"; fi
+else
+  printf '  skipped (node not installed)\n'
+fi
+
 step "Folding toolbar"
 # A decision made from a stream of scroll positions, with the clock injected so a flick and
 # a drift can be told apart without a thumb or a browser.
@@ -139,12 +148,11 @@ else
   printf '  skipped (node not installed)\n'
 fi
 
-step "Relevance gauge"
-# Where one score sits on the scale the sheet draws. Scaled to the event being drawn it
-# cancelled, and every event past its threshold rendered identically — which looks like a
-# broken model rather than a broken axis, so the property is pinned in numbers.
+step "Unusual, in words"
+# The sentences the sheet shows for a detection. They are the whole of what somebody learns
+# from it, and a wrong count or a backwards comparison looks as sure of itself as a right one.
 if command -v node >/dev/null 2>&1; then
-  if node tests/frontend/test_gauge.mjs; then ok "gauge"; else bad "gauge"; fi
+  if node tests/frontend/test_story.mjs; then ok "story"; else bad "story"; fi
 else
   printf '  skipped (node not installed)\n'
 fi

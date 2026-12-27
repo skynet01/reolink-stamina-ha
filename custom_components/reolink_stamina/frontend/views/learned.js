@@ -15,6 +15,7 @@
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
 import { SHARED } from "../theme.js";
+import { stateWords } from "../format.js";
 import { busiestBands, pad, shotTime } from "../learned-shots.js";
 
 const STYLES = /* css */ `
@@ -513,7 +514,14 @@ export class LearnedSheet extends HTMLElement {
     }
     for (const signal of chosen.signals || []) {
       sections.push(
-        this._renderRows(signal.label, "What this was doing when the camera fired.", signal.values)
+        this._renderRows(
+          signal.label,
+          "What this was doing when the camera fired.",
+          signal.values.map((each) => ({
+            ...each,
+            label: stateWords(this._api?.hass, signal.entity_id, each.value) || each.label,
+          }))
+        )
       );
     }
     return sections;

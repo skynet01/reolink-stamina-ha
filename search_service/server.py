@@ -27,6 +27,7 @@ from starlette.routing import Route
 from .clip import Clip
 from .labels import KIND, arrival_query, query_kinds
 from .vision import Vision
+from .zoom import FAINT, Detector, Found, choose, crop, load
 
 Camera = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Timestamp = Annotated[int, Field(ge=0, le=2**40)]
@@ -89,6 +90,50 @@ class _Examples(_Payload):
 _EXAMPLE_GAP = 600
 
 
+class _Span(_Payload):
+    camera: Camera
+    start: Timestamp
+    end: Timestamp
+
+
+# How many days of list pictures to keep. Home Assistant's setting, sent with every request.
+KeepDays = Annotated[int, Field(ge=0, le=30)]
+
+
+class _Thumbs(_Payload):
+    windows: list[_Span] = Field(max_length=500)
+    keep_days: KeepDays
+    # Without them the answer only says which recordings have a picture.
+    images: bool = True
+    # The whole scene, for the player, where the list shows a close-up.
+    whole: bool = False
+
+
+class _Still(_Payload):
+    at: Timestamp
+    image: str
+
+
+class _Thumb(_Payload):
+    camera: Camera
+    stills: list[_Still] = Field(min_length=1, max_length=8)
+    keep_days: KeepDays
+    # What the recorder detected, so the close-up is of that.
+    kinds: list[Kind] = Field(default_factory=list, max_length=16)
+
+
+# The list shows them 80 px wide or less, so this is sharp on a 2x or 3x screen at about 4 KB.
+_THUMB_SIZE = (192, 192)
+# How much the busiest part of a still must differ from the others, out of 255, to count.
+_STANDOUT = 6.0
+# What usually is in view of a camera is read from this many snapshots, two hours or more
+# apart and at most three days away. Ten minutes either side belongs to the visit itself.
+_USUAL = 24
+_USUAL_APART = 7200
+_USUAL_REACH = 3 * 86400
+_USUAL_GAP = 600
+
+
 class _Novelty(_Payload):
     # Detection spans: [camera, first second, last second]. One answer per span.
     spans: list[tuple[Camera, Timestamp, Timestamp]] = Field(max_length=2000)
@@ -145,8 +190,16 @@ class _Usual:
         return (further + 1) / (len(self.reference) + 1)
 
 
-def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
-    """Return the frame for CLIP and a smaller JPEG to keep."""
+def _jpeg(image: Image.Image, size: tuple[int, int], quality: int) -> bytes:
+    small = image.copy()
+    small.thumbnail(size)
+    buffer = BytesIO()
+    small.save(buffer, "JPEG", quality=quality, optimize=True)
+    return buffer.getvalue()
+
+
+def _decode(encoded: str) -> Image.Image:
+    """Return an uploaded JPEG at 640 px or less, without its metadata."""
     try:
         raw = b64decode(encoded, validate=True)
         if len(raw) > 4 * 1024**2:
@@ -158,15 +211,31 @@ def _thumbnail(encoded: str) -> tuple[Image.Image, bytes]:
             image = source.convert("RGB")
         # Re-encoding also drops camera metadata before any external model sees the frame.
         image.info.clear()
-        # CLIP sees the 640px frame. The 320px copy keeps a week of busy cameras near
-        # 330 MB and is still enough for the result list and the vision check.
-        stored = image.copy()
-        stored.thumbnail((320, 320))
-        buffer = BytesIO()
-        stored.save(buffer, "JPEG", quality=65, optimize=True)
-        return image, buffer.getvalue()
+        return image
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise HTTPException(400, "Invalid JPEG") from error
+
+
+def _standout(images: list[Image.Image]) -> int:
+    """Return which still shows something the others do not, or the first when none does.
+
+    A motion recording carries no moment, so a few stills are taken across it. Each is
+    compared with their median, which is the empty scene, by the parts that differ most.
+    What the whole picture changed by is taken off, or a light going on would win.
+    """
+    if len(images) < 3:
+        return 0
+    small = np.stack(
+        [
+            np.asarray(image.convert("L").resize((64, 36), Image.Resampling.BOX), dtype=np.float32)
+            for image in images
+        ]
+    )
+    parts = np.abs(small - np.median(small, axis=0)).reshape(-1, 9, 4, 16, 4).mean(axis=(2, 4))
+    parts = np.sort(parts.reshape(len(images), -1), axis=1)
+    scores = parts[:, -6:].mean(axis=1) - np.median(parts, axis=1)
+    best = int(np.argmax(scores))
+    return best if scores[best] >= _STANDOUT else 0
 
 
 def _vectors(blob: bytes, layout: int) -> np.ndarray:
@@ -220,11 +289,20 @@ def _arrival_bonus(
 
 
 class _Index:
-    def __init__(self, path: Path, retention: int, model: Clip, vision: Vision):
+    def __init__(
+        self,
+        path: Path,
+        retention: int,
+        model: Clip,
+        vision: Vision,
+        detector: Detector | None = None,
+    ):
         self.path = path
         self.retention = retention
         self.model = model
         self.vision = vision
+        self.detector = detector
+        self.fixtures: dict[tuple[str, int], list[Found]] = {}
         self.encoding = Lock()
         self.verifying = Lock()
         self.usual: dict[str, _Usual] = {}
@@ -236,6 +314,13 @@ class _Index:
                     jpeg BLOB NOT NULL, PRIMARY KEY(camera, at)
                 );
                 CREATE INDEX IF NOT EXISTS expiry ON frames(at);
+                -- One small picture per recording, for the list. Kept apart from the frames
+                -- so that it is never searched and has a retention of its own.
+                CREATE TABLE IF NOT EXISTS thumbs (
+                    camera TEXT NOT NULL, at INTEGER NOT NULL, jpeg BLOB NOT NULL,
+                    PRIMARY KEY(camera, at)
+                );
+                CREATE INDEX IF NOT EXISTS thumb_expiry ON thumbs(at);
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(frames)")}
             # Rows from before labels keep an empty kind list and the old vector layout.
@@ -243,6 +328,13 @@ class _Index:
                 db.execute("ALTER TABLE frames ADD COLUMN kinds TEXT NOT NULL DEFAULT ''")
             if "layout" not in columns:
                 db.execute("ALTER TABLE frames ADD COLUMN layout INTEGER NOT NULL DEFAULT 0")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(thumbs)")}
+            if "looked" not in columns:
+                # Whether the detector has seen the picture, the whole scene behind a close-up,
+                # and whether it came with a snapshot, which it is kept at least as long as.
+                db.execute("ALTER TABLE thumbs ADD COLUMN looked INTEGER NOT NULL DEFAULT 0")
+                db.execute("ALTER TABLE thumbs ADD COLUMN whole BLOB")
+                db.execute("ALTER TABLE thumbs ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0")
             # Without a partial index each batch rescans all previously migrated images.
             db.execute(
                 f"CREATE INDEX IF NOT EXISTS old_frames ON frames(layout) WHERE layout < {_LAYOUT}"
@@ -253,6 +345,140 @@ class _Index:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA secure_delete=ON")
             db.execute("DELETE FROM frames WHERE at < ?", (int(time()) - self.retention,))
+            keep = db.execute("PRAGMA user_version").fetchone()[0]
+            cutoff = int(time()) - keep * 86400
+            db.execute(
+                "DELETE FROM thumbs WHERE at < ? AND (at < ? OR NOT snapshot)",
+                (cutoff, int(time()) - self.retention),
+            )
+
+    def _keep_thumbs(self, db: sqlite3.Connection, days: int) -> int:
+        """Remember the days to keep, for the cleanup, and return the cutoff they give."""
+        # user_version is the one integer SQLite leaves to the application.
+        if db.execute("PRAGMA user_version").fetchone()[0] != days:
+            db.execute(f"PRAGMA user_version = {days:d}")
+        return int(time()) - days * 86400
+
+    def thumbs(self, request: _Thumbs) -> dict:
+        """Return a small picture per recording, or null where there is none.
+
+        A detection snapshot inside the recording serves as one. It is copied, so the
+        picture outlives the snapshot when list pictures are kept longer. When only asked
+        which there are, a picture from before the detector counts as missing: it is replaced
+        if the recording is still there, and shown until then.
+        """
+        found: list[dict | None] = []
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+            cutoff = self._keep_thumbs(db, request.keep_days)
+            oldest = int(time()) - self.retention
+            for window in request.windows:
+                row = db.execute(
+                    "SELECT at, jpeg, whole, looked FROM thumbs "
+                    "WHERE camera=? AND at BETWEEN ? AND ? AND (at >= ? OR (snapshot AND at >= ?)) "
+                    "ORDER BY whole IS NULL, looked DESC, at LIMIT 1",
+                    (window.camera, window.start, window.end, cutoff, oldest),
+                ).fetchone()
+                if row is None:
+                    row = db.execute(
+                        "SELECT at, jpeg, NULL, 0 FROM frames "
+                        "WHERE camera=? AND at BETWEEN ? AND ? ORDER BY at LIMIT 1",
+                        (window.camera, max(window.start, oldest), window.end),
+                    ).fetchone()
+                    if row is not None:
+                        try:
+                            with Image.open(BytesIO(row[1])) as source:
+                                row = row[0], _jpeg(source, _THUMB_SIZE, 60), None, 0
+                        except OSError:
+                            row = None
+                    if row is not None and row[0] >= cutoff:
+                        db.execute(
+                            "INSERT OR REPLACE INTO thumbs (camera, at, jpeg) VALUES (?, ?, ?)",
+                            (window.camera, *row[:2]),
+                        )
+                if row is None:
+                    found.append(None)
+                    continue
+                at, jpeg, whole, looked = row
+                if request.images:
+                    shown = whole if request.whole and whole else jpeg
+                    found.append(
+                        {
+                            "at": at,
+                            "jpeg": b64encode(shown).decode("ascii"),
+                            "zoomed": shown is jpeg and whole is not None,
+                        }
+                    )
+                else:
+                    found.append({"at": at} if looked or self.detector is None else None)
+        return {"thumbs": found, "zoom": self.detector is not None}
+
+    def add_thumb(self, request: _Thumb) -> dict:
+        """Keep the most telling of these stills from one recording."""
+        now = int(time())
+        if any(still.at > now + 60 for still in request.stills):
+            raise HTTPException(400, "Timestamp in the future")
+        images = [_decode(still.image) for still in request.stills]
+        times = [still.at for still in request.stills]
+        best, row = self._picture(request.camera, times, images, request.kinds)
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+            if times[best] >= self._keep_thumbs(db, request.keep_days):
+                db.execute(
+                    "INSERT OR REPLACE INTO thumbs (camera, at, jpeg, whole, looked) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (request.camera, times[best], *row),
+                )
+        return {"at": times[best]}
+
+    def _picture(
+        self, camera: str, times: list[int], images: list[Image.Image], kinds: list[str]
+    ) -> tuple[int, tuple[bytes, bytes | None, bool]]:
+        """Return the still to show, with its picture, the whole scene if that is a close-up."""
+        chosen = None
+        if self.detector is not None:
+            found = [self._look(image) for image in images]
+            if any(found):
+                chosen = choose(found, kinds, self._usual_things(camera, times[0]))
+        best = chosen[0] if chosen else _standout(images)
+        whole = _jpeg(images[best], _THUMB_SIZE, 60)
+        close = crop(images[best], chosen[1]) if chosen else None
+        looked = self.detector is not None
+        if close is None:
+            return best, (whole, None, looked)
+        return best, (_jpeg(close, _THUMB_SIZE, 60), whole, looked)
+
+    def _look(self, image: Image.Image, **score: float) -> list[Found]:
+        # One model at a time, so a small computer keeps a core or two for everything else.
+        with self.encoding:
+            return self.detector(image, **score)
+
+    def _usual_things(self, camera: str, at: int) -> list[list[Found]]:
+        """Return what other snapshots of this camera show, spread over the days around it."""
+        with closing(sqlite3.connect(self.path, timeout=15)) as db:
+            times = [
+                row[0]
+                for row in db.execute(
+                    "SELECT min(at) FROM frames WHERE camera=? AND at BETWEEN ? AND ? "
+                    "AND abs(at - ?) > ? GROUP BY at / ? ORDER BY abs(min(at) - ?) LIMIT ?",
+                    (
+                        *(camera, at - _USUAL_REACH, at + _USUAL_REACH),
+                        *(at, _USUAL_GAP, _USUAL_APART, at, _USUAL),
+                    ),
+                )
+            ]
+            if len(self.fixtures) > 5000:
+                self.fixtures.clear()
+            for when in times:
+                if (camera, when) in self.fixtures:
+                    continue
+                row = db.execute(
+                    "SELECT jpeg FROM frames WHERE camera=? AND at=?", (camera, when)
+                ).fetchone()
+                things: list[Found] = []
+                # It can have expired meanwhile, or be damaged.
+                with suppress(OSError, TypeError), Image.open(BytesIO(row[0])) as source:
+                    things = self._look(source.convert("RGB"), score=FAINT)
+                self.fixtures[camera, when] = things
+        return [self.fixtures.get((camera, when), []) for when in times]
 
     def reembed(self) -> int:
         """Bring older rows to the current vector layout from their saved JPEGs."""
@@ -291,7 +517,10 @@ class _Index:
         if not now - self.retention <= frame.at <= now + 60:
             raise HTTPException(400, "Timestamp outside retention period")
         with self.encoding:
-            image, jpeg = _thumbnail(frame.image)
+            # CLIP sees the 640px frame. The 320px copy keeps a week of busy cameras near
+            # 330 MB and is still enough for the result list and the vision check.
+            image = _decode(frame.image)
+            jpeg = _jpeg(image, (320, 320), 65)
             vector = self.model.image(image).astype("<f2").tobytes()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
@@ -299,6 +528,14 @@ class _Index:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (frame.camera, frame.at, vector, jpeg, ",".join(sorted(set(frame.kinds))), _LAYOUT),
             )
+        if self.detector is not None:
+            _, row = self._picture(frame.camera, [frame.at], [image], frame.kinds)
+            with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+                db.execute(
+                    "INSERT OR REPLACE INTO thumbs (camera, at, jpeg, whole, looked, snapshot) "
+                    "VALUES (?, ?, ?, ?, ?, 1)",
+                    (frame.camera, frame.at, *row),
+                )
         return {"indexed": True}
 
     def search(self, request: _Search) -> dict:
@@ -605,7 +842,7 @@ def create_app() -> Starlette:
         raise ValueError("STAMINA_RETENTION_DAYS must be between 1 and 30")
     folder = Path(os.getenv("STAMINA_DATA_DIR", "/data"))
     folder.mkdir(mode=0o700, exist_ok=True, parents=True)
-    index = _Index(folder / "frames.sqlite", retention * 86400, Clip(), Vision(folder))
+    index = _Index(folder / "frames.sqlite", retention * 86400, Clip(), Vision(folder), load())
 
     @asynccontextmanager
     async def lifespan(app):
@@ -651,6 +888,10 @@ def create_app() -> Starlette:
                 result = await asyncio.to_thread(
                     index.examples, _Examples.model_validate_json(body)
                 )
+            elif request.url.path == "/thumbs":
+                result = await asyncio.to_thread(index.thumbs, _Thumbs.model_validate_json(body))
+            elif request.url.path == "/thumb":
+                result = await asyncio.to_thread(index.add_thumb, _Thumb.model_validate_json(body))
             else:
                 result = await asyncio.to_thread(index.search, _Search.model_validate_json(body))
         except ValidationError as error:
@@ -660,7 +901,16 @@ def create_app() -> Starlette:
     app = Starlette(
         routes=[
             Route(path, handle, methods=["POST"])
-            for path in ("/index", "/search", "/examples", "/novelty", "/status", "/warm")
+            for path in (
+                "/index",
+                "/search",
+                "/examples",
+                "/novelty",
+                "/status",
+                "/warm",
+                "/thumbs",
+                "/thumb",
+            )
         ],
         lifespan=lifespan,
     )

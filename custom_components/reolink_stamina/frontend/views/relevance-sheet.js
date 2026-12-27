@@ -1,5 +1,5 @@
 /**
- * The numbers behind one row, and the paging between the detections inside it.
+ * Why one row was marked, or was not, and the paging between the detections inside it.
  *
  * Its own element rather than a section of the list, because the two answer different
  * questions and shared only a store: the list is a scroller of hundreds of rows reconciled
@@ -11,27 +11,24 @@
  */
 
 import { adoptStyles, el, icon } from "../dom.js";
-import { cutAt, extentFor, needleAt } from "../gauge.js";
 import { SHARED } from "../theme.js";
-import { formatDayLabel, formatTime, triggerMeta } from "../format.js";
+import { addDays, formatDayLabel, isoDate, parseIsoDate, stateWords } from "../format.js";
+import { tellStory } from "../story.js";
+import { timelineClocks } from "../timeline.js";
+
+/** Counted afresh every night, so an hour old is as good as new. */
+const LEARNED_FOR_MS = 3_600_000;
 
 const STYLES = /* css */ `
 :host { display: contents; }
 
-/* ---------------------------------------------- the numbers behind a row
- *
- * A sheet rather than a popover: positioned against a row inside a scroller, a popover gets
- * clipped by the scroller sooner or later, and on a phone a sheet is what people expect.
- *
- * The contributions are signed around zero — positive is rarer than chance, negative is more
- * common — so they are drawn as a diverging bar either side of a centre line rather than
- * listed as numbers. Which signal made an event stand out is then the longest bar, readable
- * without arithmetic, and "everything sits near the middle" is what an ordinary event looks
- * like. The numbers stay beside them, because the bar is the summary and the figure is the
- * fact.
+/*
+ * Read from the top: what happened and whether it matters, when this camera is usually busy,
+ * what was different, what was not, and how the house was. Orange only ever means "not how it
+ * usually is", so an ordinary event has none.
  */
 .sheet {
-  width: min(680px, calc(100vw - 28px));
+  width: min(560px, calc(100vw - 28px));
   max-height: min(86vh, 820px);
   padding: 0;
   border: 1px solid var(--rv-line);
@@ -107,8 +104,7 @@ const STYLES = /* css */ `
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
   padding: 20px 24px 0;
 }
-.sheet__when { font-size: 0.74rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--rv-text-dim); }
-.sheet__title { font-size: 1.16rem; font-weight: 650; letter-spacing: -0.01em; margin-top: 3px; }
+.sheet__when { font-size: 0.84rem; color: var(--soft); }
 .sheet__close {
   border: 0; background: none; color: var(--rv-text-dim); cursor: pointer;
   padding: 4px; border-radius: 50%; display: inline-flex; flex: 0 0 auto;
@@ -127,217 +123,57 @@ const STYLES = /* css */ `
   max-width: 42ch; margin-inline: auto;
 }
 
-.verdict { padding: 14px 24px 18px; }
-.verdict__line { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-/* The sheet says the word; the row cannot spare the width for it and shows the mark alone.
-   Its own class rather than the row's, which is now sized for an icon and nothing else. */
-.verdict__pill {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 3px 11px 3px 8px; border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--rv-tone-alert) 42%, transparent);
-  background: color-mix(in srgb, var(--rv-tone-alert) 16%, transparent);
-  color: color-mix(in srgb, var(--rv-tone-alert) 88%, var(--rv-text));
-  font-size: 0.76rem; font-weight: 600; letter-spacing: 0.02em;
+/* Sentences rather than captions, so they are easier to read than a theme's dimmest text. */
+:host { --soft: color-mix(in srgb, var(--rv-text) 74%, var(--rv-surface)); }
+:host { --odd: #ff9f43; --usual: color-mix(in srgb, var(--rv-ok) 70%, var(--rv-text-dim)); }
+.verdict { padding: 6px 24px 18px; }
+.headline { margin: 0; font-size: 1.32rem; line-height: 1.28; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
+.verdict__line {
+  display: flex; gap: 10px; margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+  background: color-mix(in srgb, var(--rv-text) 7%, transparent); font-size: 0.9rem; line-height: 1.5;
 }
-.verdict__pill .icon { --mdc-icon-size: 14px; width: 14px; height: 14px; }
-.verdict__reason { font-size: 0.98rem; line-height: 1.5; }
+.dot { flex: none; width: 9px; height: 9px; margin-top: 0.42em; border-radius: 50%; background: var(--usual); }
+.dot[data-odd="true"] { background: var(--odd); }
 
-/*
- * Where this event landed overall, above the chart of what put it there.
- *
- * Same axis, same middle, same two colours as the rows below — it is the same measurement,
- * totalled — so the eye reads the summary and then the parts without re-learning anything.
- *
- * One vertical line in the whole block — the chance line, in the same place as on the chart
- * below. The threshold is a shaded region with no edge drawn on it: a tick read as a second
- * chance line, and even a border on the shading was one more vertical to tell apart. The
- * tint alone says where it starts.
- */
-.gauge { margin-top: 18px; }
-.gauge__track { position: relative; height: 20px; }
-.gauge__track::before {
-  content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 10px;
-  border-radius: 3px; background: color-mix(in srgb, var(--rv-text) 6%, transparent);
-}
-/*
- * The track is a scale, not a container: each of its three regions is coloured for what it
- * means, and the event is a mark placed on it.
- *
- * It used to be one grey track with a red bar growing from the middle and a red region at the
- * end, which left a grey stretch between the bar and the region — and that stretch is where
- * most events land. Grey there read as "nothing", when it means "rarer than chance, but not
- * enough to be worth your time", which is the single most common thing this can say.
- *
- * No caption on the regions. The words under the track name the two ends, and the colour runs
- * from one to the other, so a caption would be repeating the axis at it.
- */
-.gauge__band {
-  position: absolute; top: 5px; height: 10px;
-  background: color-mix(in srgb, var(--rv-text) 6%, transparent);
-}
-.gauge__band[data-band="common"] { left: 0; right: 50%; border-radius: 3px 0 0 3px; }
-.gauge__band[data-band="rarer"] {
-  background: color-mix(in srgb, var(--rv-tone-alert) 13%, transparent);
-}
-.gauge__band[data-band="marked"] {
-  right: 0; border-radius: 0 3px 3px 0;
-  background: color-mix(in srgb, var(--rv-tone-alert) 34%, transparent);
-}
+.section { padding: 16px 24px 18px; border-top: 1px solid var(--rv-line); }
+.section__title { margin: 0 0 8px; font-size: 0.92rem; font-weight: 600; }
+.fact { display: flex; gap: 11px; padding: 6px 0; }
+.fact b { display: block; font-size: 0.92rem; font-weight: 600; }
+.fact span:not(.dot) { display: block; font-size: 0.86rem; line-height: 1.45; color: var(--soft); }
 
-/* Where this event landed. A needle rather than a bar: the regions behind it already carry
-   the reading, and a filled bar would cover the very region it is being compared against. */
-.gauge__needle {
-  position: absolute; top: 1px; bottom: 1px; width: 2px; margin-left: -1px;
-  border-radius: 2px; background: var(--rv-text);
+.hours { display: flex; align-items: flex-end; gap: 2px; height: 116px; padding-top: 24px; border-bottom: 1px solid var(--rv-line); }
+.hours i {
+  position: relative; flex: 1; min-height: 2px; border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--rv-text) 26%, var(--rv-surface));
 }
-.gauge__needle::after {
-  content: ""; position: absolute; left: 50%; top: -3px;
-  width: 7px; height: 7px; margin-left: -3.5px;
-  border-radius: 50%; background: var(--rv-text);
+.hours i[data-me="true"] { background: var(--rv-text); min-height: 4px; }
+.hours i[data-me="true"][data-odd="true"] { background: var(--odd); }
+.hours i[data-me="true"]::after {
+  content: "This one"; position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%);
+  white-space: nowrap; font: 600 0.76rem var(--ha-font-family-body, Roboto, system-ui, sans-serif); font-style: normal; color: var(--rv-text);
 }
-.gauge__needle[data-marked="true"], .gauge__needle[data-marked="true"]::after {
-  background: var(--rv-tone-alert);
-}
-.gauge__zero {
-  position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
-  background: color-mix(in srgb, var(--rv-text) 32%, transparent);
-}
-.gauge__legend {
-  position: relative; display: flex; justify-content: space-between;
-  gap: 12px; margin-top: 5px;
-  font-size: 0.68rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--rv-text-dim);
-}
+/* Held inside the chart at either end of the day. */
+.hours i[data-me="true"]:nth-child(-n+2)::after { left: 0; transform: none; }
+.hours i[data-me="true"]:nth-child(n+23)::after { left: auto; right: 0; transform: none; }
+.hours__axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 0.76rem; color: var(--soft); }
+.hours--waiting { border-color: transparent; }
 
-.section {
-  padding: 16px 24px 20px;
-  border-top: 1px solid var(--rv-line);
-}
-.section__title {
-  font-size: 0.72rem; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase;
-  color: var(--rv-text-dim); margin-bottom: 4px;
-}
-.section__hint { font-size: 0.78rem; line-height: 1.5; color: var(--rv-text-dim); margin-bottom: 12px; }
-
-/* One template, used by the header row and every term, so "more common / rarer" lands over
-   the bars rather than near them. An "auto" last column was the bug: an empty header cell
-   is zero wide and a column of figures is not, so the two grids disagreed by 80-odd pixels. */
-.term, .axis {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(120px, 34%) 92px;
-  gap: 14px;
-  align-items: center;
-}
-.term { padding: 7px 0; }
-.term + .term { border-top: 1px solid color-mix(in srgb, var(--rv-line) 60%, transparent); }
-.term__what { min-width: 0; }
-.term__name { font-size: 0.86rem; font-weight: 600; }
-.term__value { font-size: 0.78rem; color: var(--rv-text-dim); overflow-wrap: anywhere; }
-
-/*
- * The centre is zero: "this signal tells me nothing".
- *
- * The track runs the whole width, both sides alike, so the axis sits between two equal
- * fields and reads as the middle of something. It was tinted on the rarer half only, to say
- * which side meant what — and that made the two sides structurally different, so the line
- * read as the edge of the tint rather than as the centre. Which side is which is already
- * said twice, by the labels above and by the colour of the bar itself; a third time was one
- * too many and it cost the thing the chart is measured from.
- *
- * The bar starts a pixel clear of the axis, so a bar on the left does not butt against the
- * line and turn it into a tick that appears to belong to the bar.
- *
- * Thickness and inset are variables because the track and the bar have to agree: they were
- * twenty-two pixels and twelve, which read as the value being thinner than the thing behind
- * it rather than as the same measurement.
- */
-.bar {
-  --bar-thick: 12px;
-  --bar-inset: 5px;
-  position: relative;
-  height: 22px;
-}
-.bar::before {
-  content: "";
-  position: absolute;
-  left: 0; right: 0;
-  top: var(--bar-inset); height: var(--bar-thick);
-  background: color-mix(in srgb, var(--rv-text) 6%, transparent);
-  border-radius: 3px;
-}
-.bar::after {
-  content: "";
-  position: absolute;
-  left: 50%; top: 0; bottom: 0; width: 1px;
-  background: color-mix(in srgb, var(--rv-text) 32%, transparent);
-}
-.bar__fill {
-  position: absolute;
-  top: var(--bar-inset); height: var(--bar-thick);
-  /* A contribution that is small but real still has to be visible; without a floor it
-     rounds to nothing and the row looks like it was left out. */
-  min-width: 2px;
-  border-radius: 3px;
-  background: var(--rv-tone-motion);
-}
-.bar__fill[data-side="rarer"] { left: calc(50% + 1px); background: var(--rv-tone-alert); }
-.bar__fill[data-side="common"] { right: calc(50% + 1px); }
-
-.term__figures { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.term__score { font-size: 0.86rem; font-weight: 650; }
-.term__score[data-side="rarer"] { color: color-mix(in srgb, var(--rv-tone-alert) 85%, var(--rv-text)); }
-.term__seen { font-size: 0.72rem; color: var(--rv-text-dim); }
-
-.axis {
-  font-size: 0.68rem; letter-spacing: 0.04em; text-transform: uppercase;
-  color: var(--rv-text-dim); margin-bottom: 2px;
-}
-/*
- * The middle is named once, on the gauge, and the word matters.
- *
- * It is not an average — it is the point where a signal is exactly as likely as a coin
- * toss, so it tells you nothing either way. Naming it "chance" also finishes the sentence
- * the other two labels start: more common than chance, rarer than chance.
- *
- * Only on the gauge, which spans the sheet. The chart's own labels sit over a column a
- * third that wide, where a third label in the middle simply lands on the other two — and
- * the two scales share a centre, so saying it once is enough.
- *
- * Placed rather than spaced: with space-between and three items the middle only lands
- * centred when the outer two happen to be the same width, which they are not.
- */
-.axis__scale { display: flex; justify-content: space-between; }
-.axis__mid {
-  position: absolute; left: 50%; transform: translateX(-50%);
-  color: color-mix(in srgb, var(--rv-text) 60%, transparent);
-}
-/*
- * The ends wear the colour of the bars that reach them, so the two colours need no legend
- * of their own — the same mix as the figures in the right-hand column, so a red word and a
- * red number are plainly the same idea. Mixed towards the text rather than the raw tone,
- * which is a fill colour and too light to read at this size.
- */
-.axis__rare { color: color-mix(in srgb, var(--rv-tone-alert) 82%, var(--rv-text)); font-weight: 700; }
+.house { display: flex; flex-wrap: wrap; gap: 8px; }
+.house span { padding: 4px 12px; border: 1px solid var(--rv-line); border-radius: var(--rv-radius-pill); font-size: 0.84rem; }
+.house span[data-odd="true"] { border-color: var(--odd); }
+.house__note { margin: 8px 0 0; font-size: 0.84rem; color: var(--soft); }
 
 .note {
   margin: 0; padding: 14px 24px 20px; border-top: 1px solid var(--rv-line);
-  font-size: 0.82rem; line-height: 1.55; color: var(--rv-text-dim);
+  font-size: 0.82rem; line-height: 1.55; color: var(--soft);
 }
 .note b { color: var(--rv-text); font-weight: 600; }
 
-.more { font-size: 0.76rem; color: var(--rv-text-dim); padding: 0 24px 4px; }
-
 @media (max-width: 620px) {
-  .sheet__head { padding: 16px 16px 0; }
+  .sheet__head { padding: 14px 16px 0; }
   .sheet__foot { padding: 10px 16px 14px; }
-  .verdict, .section { padding-left: 16px; padding-right: 16px; }
-  .note { padding-left: 16px; padding-right: 16px; }
-  .term { grid-template-columns: minmax(0, 1fr) 92px; row-gap: 6px; }
-  /* The bar goes full width under the label rather than being squeezed into a third of a
-     phone, where it could no longer show a difference between two contributions. */
-  .bar { grid-column: 1 / -1; }
-  .axis { display: none; }
+  .verdict, .section, .note { padding-left: 16px; padding-right: 16px; }
 }
-
 `;
 
 export class RelevanceSheet extends HTMLElement {
@@ -346,6 +182,8 @@ export class RelevanceSheet extends HTMLElement {
     this.attachShadow({ mode: "open" });
     adoptStyles(this.shadowRoot, SHARED + STYLES);
     this._built = false;
+    /** What each camera has learned, by target key, for as long as the panel is open. */
+    this._learned = new Map();
   }
 
   set store(store) {
@@ -396,19 +234,45 @@ export class RelevanceSheet extends HTMLElement {
       at: 0,
     };
 
+    this._renderDetail();
+    this._detail.showModal();
+    this._detail.focus();
+    // The dialog is kept between rows, and with it how far down the last one was read.
+    this._detailBody.scrollTop = 0;
+    this._learn(event);
+  }
+
+  /** The camera's own history, for the chart and the counts. The rest is on screen meanwhile. */
+  async _learn(event) {
+    const key = `${event.entry_id}:${event.channel}`;
+    const known = this._learned.get(key);
+    if (known && Date.now() - known.at < LEARNED_FOR_MS) return;
+    let kinds = [];
+    try {
+      const learned = await this._store.api.relevanceProfile([{ entryId: event.entry_id, channel: event.channel }]);
+      kinds = learned.kinds || [];
+      this._learned.set(key, { at: Date.now(), kinds, days: learned.coverage?.days || 0 });
+    } catch (err) {
+      console.debug("Camera history unavailable", err);
+      this._learned.set(key, { at: Date.now() - LEARNED_FOR_MS, kinds: [], days: 0 });
+    }
+    if (this._sheet?.event === event && this._detail.open) this._renderDetail();
+  }
+
+  /** Which camera and when, for the detection being looked at rather than for its recording. */
+  _renderHead(event, at) {
+    const clocks = timelineClocks(this._store.api?.hass?.locale);
+    // A recording filed under one day can hold something seen just before that midnight.
+    let day = event.start.slice(0, 10);
+    const seen = clocks.date.format(new Date(at));
+    if (seen !== clocks.date.format(new Date(event.start))) {
+      day = isoDate(addDays(parseIsoDate(day), Date.parse(at) < Date.parse(event.start) ? -1 : 1));
+    }
     this._detailHead.replaceChildren(
       el(
         "div",
         { class: "sheet__head" },
-        el(
-          "div",
-          {},
-          el("div", { class: "sheet__when", text: formatDayLabel(event.start.slice(0, 10)) }),
-          el("div", {
-            class: "sheet__title",
-            text: `${formatTime(event.start)} · ${event.camera}`,
-          })
-        ),
+        el("div", { class: "sheet__when", text: `${event.camera} · ${formatDayLabel(day)}, ${clocks.clock.format(new Date(at))}` }),
         el(
           "button",
           { class: "sheet__close", "aria-label": "Close", onclick: () => this._detail.close() },
@@ -416,9 +280,6 @@ export class RelevanceSheet extends HTMLElement {
         )
       )
     );
-
-    this._renderDetail();
-    this._detail.showModal();
   }
 
   /** Move to another detection inside the same recording, if there is one. */
@@ -434,8 +295,9 @@ export class RelevanceSheet extends HTMLElement {
 
   /** Draw whichever detection is being looked at, and the footer that moves between them. */
   _renderDetail() {
-    const { known, found, at } = this._sheet;
+    const { event, known, found, at } = this._sheet;
 
+    this._renderHead(event, found[at]?.at || event.start);
     this._detailBody.replaceChildren();
     if (!known) {
       this._detailBody.append(
@@ -460,7 +322,7 @@ export class RelevanceSheet extends HTMLElement {
         )
       );
     } else {
-      this._detailBody.append(...this._detailFor(found[at], known));
+      this._detailBody.append(...this._detailFor(found[at], known, event));
     }
 
     // Only when there is somewhere to go: one detection needs no footer saying so.
@@ -536,202 +398,75 @@ export class RelevanceSheet extends HTMLElement {
     return `Nothing was recorded inside this stretch of footage.`;
   }
 
-  /**
-   * One detection, as a verdict and the evidence for it.
-   *
-   * The bars are scaled to the largest contribution in *this* detection rather than to a
-   * fixed range: what the reader wants is which signal mattered most here, and a fixed scale
-   * would flatten every ordinary event into four invisible stubs.
-   *
-   * The gauge above them is deliberately not scaled that way. The two answer different
-   * questions — the bars rank signals *within* one event, where only their sizes relative to
-   * each other mean anything, while the gauge places that event against the others, which is
-   * a comparison and needs a scale that does not move between them. Scaling the gauge to its
-   * own event is the bug this pairing is written down to prevent; see `gauge.js`.
-   */
-  _detailFor(item, known) {
-    const names = {
-      kind: "What it was",
-      clock: "Time of day",
-      solar: "Light",
-      duration: "How long it lasted",
-      predecessor: "What came first",
-      // The optional visual signal. Named for where it comes from, because every other row
-      // is counted from timestamps and this one is not.
-      novelty: "Looks (AI search)",
+  /** One detection, told in words. See `story.js`, which decides all of them. */
+  _detailFor(item, known, event) {
+    const hass = this._store.api?.hass;
+    const learned = this._learned.get(`${event.entry_id}:${event.channel}`);
+    const kinds = learned?.kinds || [];
+    const clocks = timelineClocks(hass?.locale);
+    const hourName = (hour) => {
+      const at = new Date(2026, 0, 28, hour);
+      const { hourCycle } = clocks.clock.resolvedOptions();
+      return hourCycle === "h23" || hourCycle === "h24" ? clocks.clock.format(at)
+        : hour === 12 ? "noon" : clocks.clock.format(at).replace(":00", "");
     };
-    const widest = Math.max(...item.terms.map((term) => Math.abs(term.contribution)), 0.5);
+    const story = tellStory(item, {
+      camera: event.camera,
+      profile: kinds.find((each) => each.kind === item.kind) || null,
+      kinds,
+      locale: hass?.locale?.language,
+      hourName,
+      stateWords: (entity, state) => stateWords(hass, entity, state),
+    });
 
-    const verdict = el(
-      "div",
-      { class: "verdict" },
+    const section = (title, ...children) =>
+      el("section", { class: "section" }, el("h3", { class: "section__title", text: title }), ...children);
+    const fact = ({ title, text, odd }) =>
+      el("div", { class: "fact" }, el("span", { class: "dot", dataset: { odd: String(odd) } }), el("div", {}, el("b", { text: title }), el("span", { text })));
+
+    const blocks = [
       el(
         "div",
-        { class: "verdict__line" },
-        item.unusual
-          ? el("span", { class: "verdict__pill" }, icon("mdi:circle-slice-8"), "Unusual")
-          : null,
-        // Through the same lookup the rows use, so "vehicle" reads "Vehicle" here too and
-        // carries the same colour and icon it does in the list.
-        (() => {
-          const meta = triggerMeta(item.kind);
-          return el(
-            "span",
-            { class: "chip", dataset: { tone: meta.tone } },
-            icon(meta.icon),
-            meta.label
-          );
-        })()
+        { class: "verdict" },
+        el("h2", { class: "headline", text: story.headline }),
+        story.line && el(
+          "div",
+          { class: "verdict__line" },
+          el("span", { class: "dot", dataset: { odd: String(story.tone === "look") } }),
+          el("span", { text: story.line })
+        )
       ),
-      el("div", { class: "verdict__reason", text: item.reason })
-    );
-
-    // Always drawn, threshold or not.
-    //
-    // It used to be skipped while a camera was still collecting, which is every camera on a
-    // fresh install — so the summary simply vanished and the sheet showed one chart instead
-    // of two. That made a new install look like a different build from one with history in
-    // it, and it contradicted the one thing this view is for: answering from the first day.
-    //
-    // Without a threshold there is no region to shade and nothing can be marked, so the
-    // scale still says where the event sits and stops short of claiming a verdict.
-    const hasCut = item.threshold !== null && item.threshold !== undefined;
-    // Scaled across every event this camera has in the window, not across this one.
-    //
-    // Scaled to itself, the extent cancelled against the score and the needle sat at the same
-    // spot on every event past the threshold — so a mildly odd detection and the strangest
-    // thing all fortnight drew the same picture, while the bars below them said otherwise.
-    // See `gauge.js`.
-    const extent = extentFor(
-      (known.detections || []).map((each) => each.score),
-      hasCut ? item.threshold : null
-    );
-    const cut = cutAt(hasCut ? item.threshold : null, extent);
-    verdict.append(
-      el(
-        "div",
-        { class: "gauge" },
-        el(
-          "div",
-          { class: "gauge__track" },
-          // The three regions, then the chance line, then the event on top of both.
-          el("div", { class: "gauge__band", dataset: { band: "common" } }),
-          el("div", {
-            class: "gauge__band",
-            dataset: { band: "rarer" },
-            style: { left: "50%", right: `${100 - cut}%` },
-          }),
-          hasCut
-            ? el("div", {
-                class: "gauge__band",
-                dataset: { band: "marked" },
-                style: { left: `${cut}%` },
-                title: `Marked above ${item.threshold}`,
-              })
-            : null,
-          el("div", { class: "gauge__zero" }),
-          el("div", {
-            class: "gauge__needle",
-            dataset: { marked: String(Boolean(item.unusual)) },
-            style: { left: `${needleAt(item.score, extent)}%` },
-            title: `This event scored ${item.score}`,
-          })
-        ),
-        el(
-          "div",
-          { class: "gauge__legend" },
-          el("span", { text: "more common" }),
-          el("span", { class: "axis__mid", text: "chance" }),
-          // "Unusual" is a verdict, and without a threshold there is nothing entitled to
-          // reach one — so the end goes back to naming the direction.
-          el("span", { class: "axis__rare", text: hasCut ? "unusual" : "rarer" })
-        )
-      )
-    );
-
-    const evidence = el(
-      "div",
-      { class: "section" },
-      el("div", { class: "section__title", text: "What went into it" }),
-      el("div", {
-        class: "section__hint",
-        text:
-          "A signal on the line told us nothing. The further out it reaches, the more it " +
-          "counted — left if it is what this camera usually sees, right if it is not.",
-      }),
-      el(
-        "div",
-        { class: "axis" },
-        el("span", {}),
-        el(
-          "span",
-          { class: "axis__scale" },
-          el("span", { text: "more common" }),
-          el("span", { class: "axis__rare", text: "rarer" })
-        ),
-        el("span", {})
-      )
-    );
-
-    // Rarest first, commonest last. The order used to be the order the scorer happens to
-    // build them in — clock, sun, duration, and so on — which buries the one signal that made
-    // this event stand out somewhere in the middle of five that did not. Sorted, the answer
-    // to "why is this marked" is the first line, and the bars descend from it.
-    const ordered = [...item.terms].sort((left, right) => right.contribution - left.contribution);
-
-    for (const term of ordered) {
-      const rarer = term.contribution > 0;
-      const width = (Math.abs(term.contribution) / widest) * 48;
-      evidence.append(
-        el(
-          "div",
-          { class: "term" },
-          el(
-            "div",
-            { class: "term__what" },
-            // A chosen signal names itself; the built-in terms are named by the panel.
-            el("div", {
-              class: "term__name",
-              text: term.subject || names[term.name] || term.name,
-            }),
-            el("div", { class: "term__value", text: term.label })
-          ),
-          el(
-            "div",
-            { class: "bar" },
-            el("div", {
-              class: "bar__fill",
-              dataset: { side: rarer ? "rarer" : "common" },
-              style: { width: `${width}%` },
-            })
-          ),
-          el(
-            "div",
-            { class: "term__figures" },
-            el("div", {
-              class: "term__score",
-              dataset: { side: rarer ? "rarer" : "common" },
-              text: `${rarer ? "+" : ""}${term.contribution}`,
-            }),
-            el("div", { class: "term__seen", text: `seen ${term.seen}×` })
-          )
-        )
-      );
+    ];
+    if (story.clock) {
+      const most = Math.max(...story.clock.hours, 1);
+      blocks.push(section(story.clock.title,
+        el("div", { class: "hours", role: "img", "aria-label": `${story.clock.title}, by hour. This one was at ${hourName(story.clock.hour)}.` },
+          ...story.clock.hours.map((events, hour) => el("i", {
+            dataset: { me: String(hour === story.clock.hour), odd: String(story.clock.odd) },
+            style: { height: `${(events / most) * 100}%` },
+            title: `${hourName(hour)}: ${events.toLocaleString(hass?.locale?.language)}`,
+          }))),
+        el("div", { class: "hours__axis", "aria-hidden": "true" }, ...[0, 6, 12, 18, 0].map((hour) => el("span", { text: hourName(hour) })))));
+    } else if (!learned) {
+      // Its room is kept, so nothing below it jumps when it arrives.
+      blocks.push(section("When this camera is busy", el("div", { class: "hours hours--waiting" }), el("div", { class: "hours__axis", text: "Loading…" })));
     }
-
-    const blocks = [verdict, evidence];
+    if (story.different.length) blocks.push(section("What was different", ...story.different.map(fact)));
+    if (story.normal.length) blocks.push(section("What was normal", ...story.normal.map(fact)));
+    if (story.house.length) {
+      blocks.push(section("The house at that moment",
+        el("div", { class: "house" }, ...story.house.map(({ text, odd }) => el("span", { dataset: { odd: String(odd) }, text }))),
+        el("p", { class: "house__note", text: story.houseNote })));
+    }
     if (item.threshold === null || item.threshold === undefined) {
       blocks.push(el("p", { class: "note", html: this._collectingNote(known) }));
+    } else if (story.basis) {
+      const months = Math.round(learned.days / 30);
+      const span = months >= 2 ? `${months} months` : `${Math.max(1, Math.round(learned.days))} days`;
+      blocks.push(el("p", { class: "note", text: `${story.basis} over ${span}.` }));
     }
     return blocks;
   }
-
-  /** A span that behaves like a button, because the row itself already is one.
-   *
-   * `onOpen` is pulled out rather than spread through: `el` turns any `on*` function into an
-   * event listener, so leaving it in would quietly register one for an "open" event that
-   * never fires.
-   */
 }
 
 if (!customElements.get("reolink-relevance-sheet")) {

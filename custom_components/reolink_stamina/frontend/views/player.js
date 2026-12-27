@@ -293,6 +293,7 @@ export class EventPlayer extends HTMLElement {
 
     if (!event) {
       this._exitFullscreen();
+      this._poster.hidden = true;
       this._zoom.reset();
       this._source.destroy();
       this._video.removeAttribute("src");
@@ -322,6 +323,7 @@ export class EventPlayer extends HTMLElement {
       this._current.textContent = formatClock(0);
       this._total.textContent = formatClock(0);
       this._source.reset({ event, stream: this._stream });
+      this._showPoster(event);
       this._openAtEvent(event, this._opening, seek);
     } else if (seek !== null) {
       this._untrimmed = true;
@@ -329,6 +331,24 @@ export class EventPlayer extends HTMLElement {
       this._source.open({ seek, quiet: true });
     }
     this._renderChrome();
+  }
+
+  /** The event's own picture, where one was kept, for as long as the clip has none to show. */
+  async _showPoster(event) {
+    this._poster.hidden = true;
+    if (!this._store?.options?.visual_search) return;
+    const show = (image) => {
+      if (!image || this._event?.id !== event.id || this._source.confirmedDecoding) return;
+      this._poster.src = image;
+      this._poster.hidden = false;
+    };
+    // The small one from the list is here already. The snapshot it was made from is sharper.
+    show(this.picture?.(event));
+    try {
+      show((await this._api.thumbnails([event.id], true)).images[event.id]);
+    } catch {
+      // The spinner says enough on its own.
+    }
   }
 
   /**
@@ -551,7 +571,8 @@ export class EventPlayer extends HTMLElement {
     this._video.addEventListener("playing", () => this._overlay.clearBusy());
 
     this._overlay = new Overlay({ onPlay: () => this._togglePlay() });
-    this._stage = el("div", { class: "stage" }, this._video, this._overlay.element);
+    this._poster = el("img", { class: "poster", alt: "", hidden: true });
+    this._stage = el("div", { class: "stage" }, this._video, this._poster, this._overlay.element);
     // The gesture is measured against the stage and moves the video inside it. Its reset
     // pill goes in last, so it stays reachable while a message is on screen.
     this._zoom = new PinchZoom({ container: this._stage, target: this._video });
@@ -561,7 +582,10 @@ export class EventPlayer extends HTMLElement {
     this._source = new PlaybackSource({
       video: this._video,
       overlay: this._overlay,
-      onRouteChange: () => this._renderChrome(),
+      onRouteChange: () => {
+        if (this._source.confirmedDecoding) this._poster.hidden = true;
+        this._renderChrome();
+      },
       onGiveUp: (detail) => this._offerDownloadInstead(detail),
     });
     this._source.api = this._api;

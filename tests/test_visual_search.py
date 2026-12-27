@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.reolink_stamina.cache import DayRecord, day_key
 from custom_components.reolink_stamina.const import DOMAIN
 from custom_components.reolink_stamina.visual_search import (
+    UnknownRouteError,
     _Rejected,
     async_detection_spans,
     async_example_spans,
@@ -355,7 +356,7 @@ async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_searc
     with patch("custom_components.reolink_stamina.search_settings._pair", return_value="b" * 64):
         await client.send_json_auto_id({**cmd, "settings": settings})
         reply = await client.receive_json()
-    assert reply["result"] == {**settings, "search_novelty": False}
+    assert reply["result"] == {**settings, "search_novelty": False, "thumb_days": 7}
     await hass.async_block_till_done()
     saved = setup_search.entry.options
     assert saved["search_url"] == "http://local-stamina-search:8099"
@@ -727,3 +728,105 @@ async def test_search_test_needs_an_admin(hass, hass_ws_client, hass_read_only_a
         {"type": f"{DOMAIN}/search_test", "search_url": OPTIONS["search_url"]}
     )
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+async def test_thumbnails_one_still_per_row(
+    hass, hass_ws_client, hass_read_only_access_token, setup_search
+):
+    data = setup_search.data
+    camera = setup_search.camera
+    moment = datetime(2026, 1, 5, 13, tzinfo=UTC)
+    starts = [moment + timedelta(minutes=5 * n) for n in range(10)]
+    data.cache._days[day_key(camera.split(":")[0], 0, "sub", moment.date(), True)] = DayRecord(
+        files=[
+            {
+                "start_id": start.strftime("%Y%m%d%H%M%S"),
+                "start": start.isoformat(),
+                "end": (start + timedelta(minutes=5)).isoformat(),
+            }
+            for start in starts
+        ]
+    )
+    rows = [f"{camera}:{start:%Y%m%d%H%M%S}" for start in starts]
+    at = {row: int(start.timestamp()) for row, start in zip(rows, starts, strict=True)}
+
+    # A service from before it kept pictures for the list still has its snapshots.
+    async def service(route, payload):
+        if route == "thumbs":
+            raise UnknownRouteError
+        assert route == "examples"
+        assert payload["limit"] == 1
+        # The service refuses more than eight groups.
+        assert len(payload["groups"]) <= 8
+        found = []
+        for group in payload["groups"]:
+            ((name, first, last),) = group["spans"]
+            assert (name, last - first) == (camera, 299)
+            image = {"camera": name, "at": first + 40, "jpeg": "/9j/2Q=="}
+            if first == at[rows[1]]:
+                image = None
+            elif first == at[rows[2]]:
+                image["at"] = last + 1
+            elif first == at[rows[3]]:
+                image["camera"] = "someone:else"
+            elif first == at[rows[4]]:
+                image["jpeg"] = "https://example.org"
+            found.append({"id": group["id"], "images": [image] if image else []})
+        return {"groups": found}
+
+    data.search.post = AsyncMock(side_effect=service)
+    command = {"type": f"{DOMAIN}/thumbnails", "events": [*rows, f"other:0:{rows[0][-14:]}", "x"]}
+
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    await reader.send_json_auto_id(command.copy())
+    assert (await reader.receive_json())["error"]["code"] == "unauthorized"
+    data.search.post.assert_not_awaited()
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(command.copy())
+    reply = await client.receive_json()
+    assert reply["result"]["images"] == dict.fromkeys(
+        [rows[0], *rows[5:]], "data:image/jpeg;base64,/9j/2Q=="
+    )
+    assert [call.args[0] for call in data.search.post.await_args_list] == [
+        "thumbs",
+        "examples",
+        "examples",
+    ]
+    assert OPTIONS["search_url"] not in str(reply)
+    assert TOKEN not in str(reply)
+
+    # Rows nobody has cached cost the search host nothing.
+    data.search.post.reset_mock()
+    await client.send_json_auto_id({**command, "events": [f"{camera}:20250101000000"]})
+    assert (await client.receive_json())["result"] == {"images": {}}
+    data.search.post.assert_not_awaited()
+
+    await client.send_json_auto_id({**command, "events": ["x"] * 17})
+    assert (await client.receive_json())["error"]["code"] == "invalid_format"
+
+    for broken in (
+        TimeoutError(),
+        ValueError("https://search.example.org refused"),
+        [{"groups": [{"id": "9", "images": []}]}],
+        [{"groups": None}],
+    ):
+        data.search.post.side_effect = broken
+        await client.send_json_auto_id(command.copy())
+        reply = await client.receive_json()
+        assert reply["error"]["code"] == "search_unavailable"
+        assert OPTIONS["search_url"] not in str(reply)
+
+    data.search = None
+    await client.send_json_auto_id(command.copy())
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+async def test_thumbnails_follow_the_panel_access_option(
+    hass, hass_ws_client, hass_read_only_access_token, setup_search
+):
+    setup_search.data.options.require_admin = True
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    await reader.send_json_auto_id({"type": f"{DOMAIN}/thumbnails", "events": ["x"]})
+    error = (await reader.receive_json())["error"]
+    assert (error["code"], "browse" in error["message"]) == ("unauthorized", True)

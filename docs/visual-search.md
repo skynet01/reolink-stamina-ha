@@ -24,6 +24,20 @@ The service embeds each frame whole and as overlapping square crops along its lo
 
 With search on, the chart of what a camera has learned shows a few snapshots from the index for the busiest times of each detection type. Select a bar on the chart for another hour. They are the detections the chart counted, so a pattern learned from the wrong thing is easy to see. Only administrators see them, the same as search.
 
+## Thumbnails in the recordings list
+
+The picture button beside the cameras button puts a small picture next to each recording. It is off by default and each browser remembers its own setting. Only administrators see thumbnails, the same as search.
+
+A recording with a detection snapshot shows the first one. The others get a picture from their own footage, at a detection if there was one, or else the most telling of six stills spread over the recording. A person walking through the kitchen is picked over the empty kitchen.
+
+Recorders serve only a few playbacks at once, so these pictures are made in the background, one recording at a time, and only when nobody has played anything for 15 seconds. The recordings on your screen go first, then the newest. Each still reads about 50 KB of the stream the panel browses with. That takes a quarter of a second on an RLN8-410. Recorders that only hand over whole files, such as the Home Hub and the RLN36, are left alone and show detection snapshots only. So is footage that Home Assistant's ffmpeg cannot read, which can include H.265 if you browse in high resolution.
+
+Where a person, vehicle or animal set the camera off, the picture is a close-up of it. A small detection model in the search service finds it, so nothing extra has to be installed and no picture leaves the machine. When the recorder says what it detected, only that counts. Things that are always there, such as parked cars and garden statues, are learned from the camera's other snapshots and left out. Plain motion with nobody in it keeps the whole scene, and so does a recording where the model is not sure. The player always shows the whole scene.
+
+The model is [D-FINE nano](https://huggingface.co/onnx-community/dfine-nano-coco-ONNX), 15 MB and Apache-2.0. It runs on the CPU of a Raspberry Pi 5. [One benchmark](https://www.visionanalysis.org/articles/best-object-detection-rpi5) measured 230 ms a picture there, about a quarter of what indexing a snapshot for search is estimated to take. A recording without a detection takes up to six pictures. Pictures from before the update are made again in the background, for as long as the recording exists.
+
+**Thumbnails go back** in the settings says how many days get a picture, from 1 to 30. It is seven by default. **Detections only** never reads footage for a picture. The pictures are 192 pixels wide and about 4 KB, twice that for a close-up, so 400 recordings a day come to about 3 MB. They are kept beside the search index, are never searched, and are deleted once they are older than the setting. Update the search service together with the integration, or only detection snapshots show.
+
 ## Unusual-looking snapshots
 
 **Optional: let learning notice unusual-looking snapshots** in the settings is off by default. It lets [Learning what is normal](relevance.md) use the index for one extra signal: how unlike a camera's usual view a detection's first snapshot looks. The service groups each camera's recent snapshots into up to four typical views, then ranks a new snapshot by how far it is from the closest one. It needs at least 50 snapshots from the camera in the retention window. If the service doesn't answer within two seconds, scoring continues without it.

@@ -21,7 +21,12 @@ import voluptuous as vol
 
 from ..const import DOMAIN, SEARCH_WINDOW_DAYS
 from ..flv_proxy import async_flv_path
-from ..playback_route import PlaybackRouteError, Recording, async_playback_is_file
+from ..playback_route import (
+    PlaybackRouteError,
+    Recording,
+    async_note_playback,
+    async_playback_is_file,
+)
 from ..reolink_registry import (
     DeviceUnavailableError,
     ReolinkIncompatibleError,
@@ -231,6 +236,7 @@ async def ws_stream_url(
     if data is None:
         return
 
+    async_note_playback(hass)
     route = msg["route"]
     filename = msg["filename"]
     start_id = msg["start_id"]

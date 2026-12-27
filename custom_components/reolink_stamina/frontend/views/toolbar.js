@@ -8,6 +8,7 @@
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
 import { SHARED } from "../theme.js";
+import { thumbsNote } from "../thumbs.js";
 import { RANGE_PRESETS } from "../store.js";
 import {
   FILTER_GROUPS,
@@ -158,6 +159,16 @@ const STYLES = /* css */ `
 .cal__day[data-selected="true"][data-has="true"]::after { background: var(--rv-text-on-accent); }
 .cal__legend { margin-top: 10px; font-size: 0.72rem; color: var(--rv-text-dim); display: flex; align-items: center; gap: 6px; }
 .cal__dot { width: 4px; height: 4px; border-radius: 50%; background: var(--rv-accent); }
+
+/* -------------------------------------------------------------- thumbnails */
+
+/* One item in the row, so where a phone wraps the cameras button this goes with it. */
+.cams-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.thumbs { flex: none; }
+.thumbs[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--rv-accent) 16%, transparent);
+  color: color-mix(in srgb, var(--rv-accent) 85%, var(--rv-text));
+}
 
 /* ----------------------------------------------------------------- cameras */
 
@@ -379,6 +390,12 @@ export class StaminaToolbar extends HTMLElement {
       icon("mdi:chart-box-outline")
     );
 
+    this._thumbs = el(
+      "button",
+      { class: "icon-btn thumbs", "aria-label": "Thumbnails", onclick: () => store.toggleThumbnails() },
+      icon("mdi:image-multiple-outline")
+    );
+
     this._camsPop = el("div", { class: "pop pop--right", hidden: true });
     const camsAnchor = el("div", { class: "anchor" }, this._camsBtn, this._camsPop);
 
@@ -393,7 +410,7 @@ export class StaminaToolbar extends HTMLElement {
       this._fresh,
       this._refresh,
       this._learned,
-      camsAnchor
+      el("div", { class: "cams-group" }, this._thumbs, camsAnchor)
     );
 
     // --- filters
@@ -427,6 +444,9 @@ export class StaminaToolbar extends HTMLElement {
     // Nothing learned means nothing to show, and for one camera the picker already offers it
     // against the same data.
     this._learned.hidden = !store.relevanceEnabled || store.cameras.length < 2;
+
+    this._thumbs.setAttribute("aria-pressed", String(store.thumbnails));
+    this._thumbs.title = thumbsNote(store) || "Show a small picture beside each recording";
 
     // Date label
     this._dateLabel.textContent = store.isSingleDay

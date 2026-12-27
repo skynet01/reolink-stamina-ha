@@ -22,6 +22,7 @@ from .visual_search import (
     ws_learned_examples,
     ws_search_settings,
     ws_search_test,
+    ws_thumbnails,
     ws_visual_search,
     ws_visual_search_warm,
 )
@@ -38,6 +39,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_search_settings,
         ws_search_test,
         ws_learned_examples,
+        ws_thumbnails,
         ws_events,
         ws_calendar,
         ws_stream_url,

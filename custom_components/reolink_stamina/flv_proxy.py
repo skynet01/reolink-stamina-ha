@@ -31,6 +31,7 @@ from .playback_route import (
     PlaybackRouteError,
     Recording,
     async_open_playback_stream,
+    async_watching,
 )
 from .redact import scrub_credentials
 from .reolink_registry import DeviceUnavailableError, ReolinkIncompatibleError
@@ -96,6 +97,10 @@ class ReolinkStaminaFlvView(HomeAssistantView):
         except (ValueError, UnicodeDecodeError):
             return web.Response(status=400, text="Malformed recording reference")
 
+        with async_watching(hass):
+            return await self._pipe(hass, request, recording)
+
+    async def _pipe(self, hass: HomeAssistant, request: web.Request, recording: Recording) -> Any:
         try:
             # Only the live-paced routes: a whole file is not something this view can
             # pipe, and a recorder that has nothing else is handed to the browser as a

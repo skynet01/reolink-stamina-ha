@@ -57,6 +57,10 @@ class _Normality(Protocol):
         """Return True for an everyday detection, False for an unusual one, None if unsure."""
 
 
+class UnknownRouteError(ValueError):
+    """The service predates this request."""
+
+
 class _Rejected(ValueError):
     """The service refused the request, usually because it predates a field we sent."""
 
@@ -102,10 +106,32 @@ def valid_endpoint(url: str, token: str) -> bool:
         return False
 
 
+def recording_window(camera: str, file: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the seconds one cached recording covers, or None if it does not say."""
+    start = dt_util.parse_datetime(file["start"])
+    end = dt_util.parse_datetime(file["end"])
+    if start is None or end is None:
+        return None
+    first = int(dt_util.as_utc(start).timestamp())
+    # Playback treats adjacent windows as half open. The index uses
+    # inclusive whole seconds, so the boundary belongs to the next row.
+    last = int(dt_util.as_utc(end).timestamp()) - 1
+    if last < first:
+        return None
+    return {"id": f"{camera}:{file['start_id']}", "camera": camera, "start": first, "end": last}
+
+
 def recording_windows(
     cache: VodCache, stream: str, ids: list[str], cameras: set[str]
 ) -> list[dict[str, Any]]:
     """Resolve only real cached recordings on currently enabled channels."""
+    return [window for window, _ in recording_rows(cache, stream, ids, cameras)]
+
+
+def recording_rows(
+    cache: VodCache, stream: str, ids: list[str], cameras: set[str]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return those windows with the recording each one is of."""
     wanted = set(ids)
     days = set()
     for event_id in wanted:
@@ -122,7 +148,7 @@ def recording_windows(
         except ValueError:
             continue
         days.add((camera, date))
-    windows = []
+    rows = []
     for camera, date in days:
         entry_id, channel = camera.rsplit(":", 1)
         records = [
@@ -135,26 +161,12 @@ def recording_windows(
                 event_id = f"{camera}:{file['start_id']}"
                 if event_id not in wanted:
                     continue
-                start = dt_util.parse_datetime(file["start"])
-                end = dt_util.parse_datetime(file["end"])
-                if start is None or end is None:
-                    continue
-                first = int(dt_util.as_utc(start).timestamp())
-                # Playback treats adjacent windows as half open. The index uses
-                # inclusive whole seconds, so the boundary belongs to the next row.
-                last = int(dt_util.as_utc(end).timestamp()) - 1
-                if last < first:
+                window = recording_window(camera, file)
+                if window is None:
                     continue
                 wanted.remove(event_id)
-                windows.append(
-                    {
-                        "id": event_id,
-                        "camera": camera,
-                        "start": first,
-                        "end": last,
-                    }
-                )
-    return windows
+                rows.append((window, file))
+    return rows
 
 
 def _span(on: float, off: float, kind: str) -> tuple[int, int, str]:
@@ -446,6 +458,8 @@ class VisualSearch:
         ) as response:
             if response.status == 400:
                 raise _Rejected("Visual search service rejected the request")
+            if response.status == 404:
+                raise UnknownRouteError("Visual search service has no such route")
             if response.status != 200:
                 raise ValueError("Visual search service unavailable")
             if response.content_type != "application/json":

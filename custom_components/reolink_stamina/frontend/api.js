@@ -41,6 +41,14 @@ export class StaminaApi {
   }
 
   /**
+   * Pictures for these rows: `images` has data URLs by row id, and `coming` the rows without
+   * one whose picture is about to be taken. `large` asks for the search snapshot itself.
+   */
+  thumbnails(events, large = false) {
+    return this.hass.callWS({ type: `${DOMAIN}/thumbnails`, events, ...(large && { large }) });
+  }
+
+  /**
    * Subscribe to event rows. The first message is a snapshot built from cache and
    * arrives immediately; `patch` messages follow as each device answers.
    */

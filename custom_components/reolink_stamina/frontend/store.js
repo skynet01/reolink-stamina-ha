@@ -56,6 +56,7 @@ export class StaminaStore extends EventTarget {
     this.truncated = false;
     this.selectedEventId = null;
     this.setupDone = false;
+    this.thumbnails = false;
 
     /** The release this browser was last shown the introduction for. */
     this.seenVersion = null;
@@ -784,6 +785,12 @@ export class StaminaStore extends EventTarget {
     this.dispatchEvent(new CustomEvent("changed"));
   }
 
+  toggleThumbnails() {
+    this.thumbnails = !this.thumbnails;
+    this._persist();
+    this._emit();
+  }
+
   _persist() {
     try {
       localStorage.setItem(
@@ -795,6 +802,7 @@ export class StaminaStore extends EventTarget {
           rangePreset: this.rangePreset,
           filters: [...this.filters],
           setupDone: this.setupDone,
+          thumbnails: this.thumbnails,
           seenVersion: this.seenVersion,
         })
       );
@@ -822,6 +830,7 @@ export class StaminaStore extends EventTarget {
       this._restoredFilters = true;
     }
     this.setupDone = Boolean(saved.setupDone);
+    this.thumbnails = saved.thumbnails === true;
 
     // Restore the range only if it is still searchable; otherwise fall back to today.
     if (saved.rangePreset) {

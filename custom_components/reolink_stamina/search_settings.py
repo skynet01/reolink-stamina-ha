@@ -16,6 +16,11 @@ CONF_EXTERNAL = "search_external"
 CONF_CLOUD = "search_cloudflare"
 # Optional learning signal: how unlike a camera's usual view a snapshot looks, from the index.
 CONF_NOVELTY = "search_novelty"
+# How many days of recordings get a small picture for the list. 0 leaves only the snapshots
+# AI search took of detections.
+CONF_THUMB_DAYS = "thumb_days"
+DEFAULT_THUMB_DAYS = 7
+MAX_THUMB_DAYS = 30
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -27,6 +32,7 @@ def search_defaults(options):
         CONF_EXTERNAL: options.get(CONF_EXTERNAL, bool(url and url != LOCAL_URL)),
         CONF_CLOUD: options.get(CONF_CLOUD, False),
         CONF_NOVELTY: options.get(CONF_NOVELTY, False),
+        CONF_THUMB_DAYS: options.get(CONF_THUMB_DAYS, DEFAULT_THUMB_DAYS),
     }
 
 
@@ -92,7 +98,14 @@ async def search_options(hass: HomeAssistant, options, fields) -> dict[str, Any]
     values = search_defaults(options)
     values.update({key: fields[key] for key in values if key in fields})
     if not values[CONF_SEARCH]:
-        return {CONF_SEARCH: False, CONF_EXTERNAL: False, CONF_CLOUD: False, CONF_NOVELTY: False}
+        return {
+            CONF_SEARCH: False,
+            CONF_EXTERNAL: False,
+            CONF_CLOUD: False,
+            CONF_NOVELTY: False,
+            # A length of time rather than a switch, so it is still there when search returns.
+            CONF_THUMB_DAYS: values[CONF_THUMB_DAYS],
+        }
     if values[CONF_EXTERNAL]:
         url = fields.get(CONF_URL, "").strip().rstrip("/")
         token = fields.get(CONF_TOKEN, "").strip()
