@@ -8,7 +8,7 @@
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
 import { SHARED } from "../theme.js";
-import { THUMB_STYLES, Thumbs, setThumb, thumbBox, thumbsNote } from "../thumbs.js";
+import { THUMB_STYLES, Thumbs, setThumb, thumbBox } from "../thumbs.js";
 import {
   formatAge,
   formatDayLabel,
@@ -401,13 +401,7 @@ export class EventList extends HTMLElement {
       );
     }
 
-    const noThumbs = store.thumbnails ? thumbsNote(store) : "";
-    if (noThumbs) {
-      this._notices.append(
-        el("div", { class: "notice" }, icon("mdi:image-off-outline"), el("span", { text: noThumbs }))
-      );
-    }
-    this._withThumbs = store.thumbnails && Boolean(store.options.visual_search);
+    this._withThumbs = store.thumbnails && Boolean(store.options.thumbnails);
 
     // --- first load and empty states
     const groups = store.eventsByDay;

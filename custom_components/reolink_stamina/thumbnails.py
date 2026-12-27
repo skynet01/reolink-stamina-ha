@@ -3,7 +3,8 @@
 AI search keeps a still of most detections, and the list shows those. That leaves out the
 recordings no detection sensor fired for, and the detections that came too close together to
 be photographed. Those pictures are taken here afterwards: a second or less of the low
-resolution stream, one recording at a time.
+resolution stream, one recording at a time. The recordings a camera makes around the clock,
+in which nothing was detected, only get one if that is asked for or somebody looks at them.
 
 A recorder serves only a few playbacks at once, so nothing is asked of it while somebody is
 watching. What a panel is showing right now goes first, then the newest recordings.
@@ -39,8 +40,9 @@ from .playback_route import (
 )
 from .reolink_registry import async_get_host
 from .restream.sessions import async_get_manager
-from .search_settings import CONF_THUMB_DAYS, DEFAULT_THUMB_DAYS
+from .search_settings import CONF_THUMB_ALL, CONF_THUMB_DAYS, CONF_THUMBS, DEFAULT_THUMB_DAYS
 from .visual_search import UnknownRouteError, VisualSearch, recording_window
+from .vod import is_continuous_day
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,16 +124,23 @@ class Thumbnails:
         self.search = search
         self.cache = cache
         self.options = options
-        self.days = int(entry.options.get(CONF_THUMB_DAYS, DEFAULT_THUMB_DAYS))
+        # Switched off, none are made and those made before are not kept.
+        wanted = entry.options.get(CONF_THUMBS)
+        self.days = int(entry.options.get(CONF_THUMB_DAYS, DEFAULT_THUMB_DAYS)) if wanted else 0
+        self.every = bool(entry.options.get(CONF_THUMB_ALL))
         self._supported = True
         # Whether the service crops the pictures to what set the camera off.
         self._zooms = False
+        # Whether it can be told to leave a picture as it is.
+        self._scenes = False
         self._wanted: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         self._failed: dict[str, int] = {}
         # Taken since this pass asked what was missing, because a panel wanted it sooner.
         self._taken: set[str] = set()
         # Which days have a picture for every recording, by when the day was last searched.
-        self._complete: dict[tuple[str, dt.date], float] = {}
+        self._complete: dict[tuple[str, dt.date, bool], float] = {}
+        # When the newest recordings are looked through again.
+        self._due = 0.0
         self._wake = asyncio.Event()
 
     @callback
@@ -169,6 +178,7 @@ class Thumbnails:
             _LOGGER.info("Update the search service to get a picture for every recording")
             self._supported = False
             return None
+        self._scenes = result.get("scenes") is True
         zooms = result.get("zoom") is True
         if zooms != self._zooms:
             # Updated since: what was complete before now has pictures to make again.
@@ -208,31 +218,37 @@ class Thumbnails:
 
     async def _run(self) -> None:
         await asyncio.sleep(START_DELAY)
-        due = 0.0
         while self._supported:
             self._wake.clear()
             try:
                 await self._serve_wanted()
-                if time.monotonic() >= due:
-                    due = time.monotonic() + PASS_SECONDS
+                if time.monotonic() >= self._due:
+                    self._due = time.monotonic() + PASS_SECONDS
                     await self._fill()
             except Exception:  # decoration, so the next pass is soon enough
                 _LOGGER.debug("Could not fill in thumbnails, trying again later", exc_info=True)
             with suppress(TimeoutError):
-                async with asyncio.timeout(max(1, due - time.monotonic())):
+                async with asyncio.timeout(max(1, self._due - time.monotonic())):
                     await self._wake.wait()
 
     async def _fill(self) -> None:
-        """Go through the days that are kept, newest first."""
+        """Go through the days that are kept, newest first.
+
+        The recordings without a detection come after all the others. There are hours of work
+        in a week of them, so they make way when it is time to look for new ones.
+        """
         self._taken.clear()
         today = dt_util.now().date()
-        for back in range(self.days + 1):
-            for camera in _camera_names(self.hass):
-                await self._fill_day(camera, today - dt.timedelta(days=back))
-                if not self._supported:
-                    return
+        for every in (False, True) if self.every else (False,):
+            for back in range(self.days + 1):
+                for camera in _camera_names(self.hass):
+                    if every and time.monotonic() >= self._due:
+                        return
+                    await self._fill_day(camera, today - dt.timedelta(days=back), every)
+                    if not self._supported:
+                        return
 
-    async def _fill_day(self, camera: str, date: dt.date) -> None:
+    async def _fill_day(self, camera: str, date: dt.date, every: bool = False) -> None:
         entry_id, channel = camera.rsplit(":", 1)
         unlabelled = self.options.include_unlabelled
         day = (entry_id, int(channel), self.options.browse_stream, date)
@@ -244,12 +260,20 @@ class Thumbnails:
             if task is not None:
                 await asyncio.wait([task])
         record = self.cache.peek_day(*day, unlabelled)
-        if record is None or self._complete.get((camera, date)) == record.fetched_at:
+        if record is None or self._complete.get((camera, date, every)) == record.fetched_at:
             return
+        files = record.files
+        if every:
+            if not record.unlabelled:
+                return
+            await self._quiet()
+            files = await self.cache.async_every_file(*day, self.options.split_minutes)
+            if files is None:
+                return
         settled = time.time() - SETTLE_SECONDS
         rows = [
             (window, file)
-            for file in record.files
+            for file in files
             if (window := recording_window(camera, file)) and self._possible(window)
         ]
         recent = any(window["end"] >= settled for window, _ in rows)
@@ -262,11 +286,13 @@ class Thumbnails:
                 return
             for row, picture in zip(batch, found, strict=True):
                 if picture is None:
+                    if every and time.monotonic() >= self._due:
+                        return
                     await self._serve_wanted()
                     if row[0]["id"] not in self._taken:
                         await self._take(*row)
         if not recent and not any(self._possible(w) and w["id"] in self._failed for w, _ in rows):
-            self._complete[camera, date] = record.fetched_at
+            self._complete[camera, date, every] = record.fetched_at
 
     async def _serve_wanted(self) -> None:
         """Take the pictures a panel is waiting for, the last it asked for first."""
@@ -288,7 +314,9 @@ class Thumbnails:
     async def _take(self, window: dict[str, Any], file: dict[str, Any]) -> None:
         """Take a few stills from one recording and hand them to the search service."""
         stills = []
-        for second in still_seconds(file, window["end"] + 1 - window["start"]):
+        length = window["end"] + 1 - window["start"]
+        uneventful = self._uneventful(window["camera"], file)
+        for second in [int(length / 2)] if uneventful else still_seconds(file, length):
             await self._quiet()
             still = await self._still(window["camera"], file, second)
             if still is None:
@@ -300,10 +328,31 @@ class Thumbnails:
             return
         self._failed.pop(window["id"], None)
         request = {"camera": window["camera"], "stills": stills, "keep_days": self.days}
-        if self._zooms:
+        if uneventful and self._scenes:
+            request["scene"] = True
+        elif self._zooms:
             request["kinds"] = sorted({*(file.get("triggers") or ()), *(file.get("kinds") or ())})
         await self.search.post("thumb", request)
         self._taken.add(window["id"])
+
+    @callback
+    def _uneventful(self, camera: str, file: dict[str, Any]) -> bool:
+        """Whether this only exists because the camera never stops recording.
+
+        One look at such a recording is enough, where a camera that records events without
+        saying what they were is worth several.
+        """
+        if file.get("triggers") or file.get("kinds"):
+            return False
+        entry_id, channel = camera.rsplit(":", 1)
+        date = dt.date.fromisoformat(file["start_id"][:8])
+        day = (entry_id, int(channel), self.options.browse_stream, date)
+        # Whichever a panel or the background has asked for.
+        records = (self.cache.peek_day(*day, inclusive) for inclusive in (False, True))
+        return any(
+            record is not None and is_continuous_day(record.files, date, record.unlabelled)
+            for record in records
+        )
 
     async def _still(self, camera: str, file: dict[str, Any], second: int) -> bytes | None:
         """Return one JPEG from a recording, or None when the recorder has none to give."""

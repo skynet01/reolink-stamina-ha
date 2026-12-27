@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { StaminaApi } from "../../custom_components/reolink_stamina/frontend/api.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
-import { Thumbs, thumbsNote } from "../../custom_components/reolink_stamina/frontend/thumbs.js";
+import { Thumbs } from "../../custom_components/reolink_stamina/frontend/thumbs.js";
 
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
 console.debug = () => {};
@@ -133,16 +133,6 @@ store.toggleThumbnails();
 again = new StaminaStore({});
 again._restore();
 assert.equal(again.thumbnails, true);
-
-// The reason shown when there can be none.
-store.loadingDevices = false;
-assert.match(thumbsNote(store), /AI search/);
-assert.match(thumbsNote(store), /administrators/);
-store.options = { visual_search: true };
-assert.equal(thumbsNote(store), "");
-store.options = {};
-store.deviceError = "offline";
-assert.equal(thumbsNote(store), "", "an unreachable backend is not a missing feature");
 
 const api = new StaminaApi({ callWS: async (message) => message });
 assert.deepEqual(await api.thumbnails(["a"]), { type: "reolink_stamina/thumbnails", events: ["a"] });

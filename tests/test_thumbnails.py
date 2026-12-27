@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 import time
 from types import SimpleNamespace
@@ -87,7 +88,7 @@ async def filled(hass):
     recorder.add_to_hass(hass)
     recorder.runtime_data = SimpleNamespace(host=FakeHost(FakeApi(channels=[0])))
     recorder.mock_state(hass, ConfigEntryState.LOADED)
-    entry = MockConfigEntry(domain=DOMAIN, options={**OPTIONS, "thumb_days": 1})
+    entry = MockConfigEntry(domain=DOMAIN, options={**OPTIONS, "thumbnails": True, "thumb_days": 1})
     entry.add_to_hass(hass)
     with patch.object(thumbnails.Thumbnails, "start"):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -308,19 +309,99 @@ async def test_an_older_service_and_a_short_reach(filled):
     filled.opener.assert_not_called()
 
 
-async def test_how_far_back_is_a_setting(hass, hass_ws_client, filled):
+async def test_the_settings(hass, hass_ws_client, filled):
     client = await hass_ws_client(hass)
     settings = {"visual_search": True, "search_external": True, "search_cloudflare": False}
     settings["search_url"] = OPTIONS["search_url"]
     command = {"type": f"{DOMAIN}/search_settings"}
-    for days, code in ((31, "invalid_format"), (-1, "invalid_format"), (0, None)):
-        await client.send_json_auto_id({**command, "settings": {**settings, "thumb_days": days}})
+
+    async def save(**fields):
+        await client.send_json_auto_id({**command, "settings": {**settings, **fields}})
         reply = await client.receive_json()
-        assert reply.get("error", {}).get("code") == code
-    assert reply["result"]["thumb_days"] == 0
-    await hass.async_block_till_done()
-    # Off: what AI search photographed still shows, and nothing is on its way.
-    fresh = hass.data[DOMAIN].thumbnails
-    assert fresh.days == 0
+        await hass.async_block_till_done()
+        return reply.get("error", {}).get("code"), hass.data[DOMAIN].thumbnails
+
+    async def offered():
+        await client.send_json_auto_id({"type": f"{DOMAIN}/devices"})
+        return (await client.receive_json())["result"]["options"]["thumbnails"]
+
+    for days in (0, 31):
+        assert (await save(thumb_days=days))[0] == "invalid_format"
+    code, fresh = await save(thumb_days=3, thumb_all=True)
+    assert (code, fresh.days, fresh.every, await offered()) == (None, 3, True, True)
+    # Off: the panel has no button, nothing is made, and what was made is not kept.
+    code, fresh = await save(thumbnails=False)
+    assert (code, fresh.days, await offered()) == (None, 0, False)
     window = {"id": filled.rows[0], "start": filled.begin, "end": filled.begin + 299}
     assert fresh.want([(window, {})]) == []
+    # The choices are still there when it is switched on again.
+    code, fresh = await save(thumbnails=True)
+    assert (code, fresh.days, fresh.every) == (None, 3, True)
+
+
+@pytest.fixture
+def around_the_clock(filled):
+    """Make the camera record without a pause, so that clip0 is filler and was left out."""
+    cache = filled.data.cache
+    plain = filled.files.pop(0)
+    for key, day in cache._days.items():
+        if day.files:
+            cache._days[key] = replace(day, unlabelled=1)
+    searches = []
+
+    async def search(_hass, _entry, _channel, _stream, date, _split, inclusive, **_):
+        searches.append((date, inclusive))
+        begun = dt_util.parse_datetime(plain["start"]).date()
+        return ([plain, *filled.files] if date == begun else []), 0
+
+    with patch("custom_components.reolink_stamina.cache.async_search_day", side_effect=search):
+        yield SimpleNamespace(plain=plain, searches=searches)
+
+
+async def test_footage_nothing_was_detected_in_waits_for_the_setting(filled, around_the_clock):
+    filled.thumbs._due = time.monotonic() + 900
+    await filled.thumbs._fill()
+    assert [name for name, _ in filled.stored] == ["clip3", "clip2"]
+    assert not around_the_clock.searches
+
+    filled.thumbs.every = True
+    kept = len(filled.data.cache._days)
+    await filled.thumbs._fill()
+    # One look is enough where nothing happened.
+    assert filled.stored[2:] == [("clip0", [filled.begin + 150])]
+    # Looked up, not kept: there are hundreds a day, and nobody asked to see them.
+    assert [inclusive for _, inclusive in around_the_clock.searches] == [True]
+    assert len(filled.data.cache._days) == kept
+    await filled.thumbs._fill()
+    assert len(filled.stored) == 3
+    assert len(around_the_clock.searches) == 1
+
+
+async def test_footage_nothing_was_detected_in_makes_way_for_new_detections(
+    filled, around_the_clock
+):
+    filled.thumbs.every = True
+    filled.thumbs._due = time.monotonic()
+    await filled.thumbs._fill()
+    assert [name for name, _ in filled.stored] == ["clip3", "clip2"]
+    assert not around_the_clock.searches
+
+
+async def test_nothing_is_looked_for_where_nothing_was_detected(filled, around_the_clock):
+    """A service that knows how keeps the whole scene. An older one is not asked to."""
+    post = filled.data.search.post
+    service = post.side_effect
+
+    async def newer(route, payload):
+        return {**await service(route, payload), "zoom": True, "scenes": True}
+
+    post.side_effect = newer
+    filled.thumbs.every = True
+    filled.thumbs._due = time.monotonic() + 900
+    await filled.thumbs._fill()
+    sent = [call.args[1] for call in post.await_args_list if call.args[0] == "thumb"]
+    assert [("scene" in body, body.get("kinds")) for body in sent] == [
+        (False, ["motion", "person"]),
+        (False, ["motion", "person"]),
+        (True, None),
+    ]

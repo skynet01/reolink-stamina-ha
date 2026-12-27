@@ -485,6 +485,45 @@ class VodCache:
         include_unlabelled: bool,
     ) -> None:
         """Search one camera-day and update the cache."""
+        found = await self._async_search_best(
+            entry_id, channel, stream, date, split_minutes, include_unlabelled
+        )
+        if found.error is not None:
+            self._record_day_error(key, found.error)
+            return
+        self._days[key] = DayRecord(
+            files=found.files or [],
+            fetched_at=time.time(),
+            error=None,
+            unlabelled=found.unlabelled,
+            schema=FILE_SCHEMA_VERSION,
+        )
+        self._schedule_save()
+        self._finish(key)
+
+    async def async_every_file(
+        self, entry_id: str, channel: int, stream: str, date: dt.date, split_minutes: int
+    ) -> list[dict[str, Any]] | None:
+        """Return a camera-day with the recordings nothing was detected in, None if it failed.
+
+        Those of a camera that never stops are hundreds a day. Nobody asked to see them, so
+        they are not kept, which would write megabytes to disk for every day looked through.
+        """
+        if self.is_day_fresh(entry_id, channel, stream, date, True):
+            return self._days[day_key(entry_id, channel, stream, date, True)].files
+        found = await self._async_search_best(entry_id, channel, stream, date, split_minutes, True)
+        return None if found.error is not None else found.files or []
+
+    async def _async_search_best(
+        self,
+        entry_id: str,
+        channel: int,
+        stream: str,
+        date: dt.date,
+        split_minutes: int,
+        include_unlabelled: bool,
+    ) -> _SearchOutcome:
+        """Ask every device that may have this camera-day, and return the best answer."""
         nominal = (entry_id, channel)
         targets = self._async_search_targets(entry_id, channel)
 
@@ -509,6 +548,7 @@ class VodCache:
             if len(targets) > 1:
                 _LOGGER.debug("%s channel %s is served by %s", entry_id, channel, chosen.target)
                 self._sources[nominal] = chosen.target
+            return chosen
         else:
             usable = [outcome for outcome in outcomes if outcome.error is None]
             if not usable:
@@ -517,19 +557,8 @@ class VodCache:
                 own = next(
                     (outcome for outcome in outcomes if outcome.target == nominal), outcomes[0]
                 )
-                self._record_day_error(key, own.error or "Search failed")
-                return
-            chosen = next((outcome for outcome in usable if outcome.target == nominal), usable[0])
-
-        self._days[key] = DayRecord(
-            files=chosen.files or [],
-            fetched_at=time.time(),
-            error=None,
-            unlabelled=chosen.unlabelled,
-            schema=FILE_SCHEMA_VERSION,
-        )
-        self._schedule_save()
-        self._finish(key)
+                return _SearchOutcome(nominal, error=own.error or "Search failed")
+            return next((outcome for outcome in usable if outcome.target == nominal), usable[0])
 
     @callback
     def _record_day_error(self, key: str, message: str) -> None:

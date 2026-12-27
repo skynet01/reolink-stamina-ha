@@ -30,7 +30,7 @@ const guides = {
 
 /** How far back recordings get a picture, in days. */
 const THUMB_DAYS = [
-  [0, "Detections only"], [1, "1 day"], [3, "3 days"], [7, "7 days"], [14, "14 days"], [30, "30 days"],
+  [1, "1 day"], [3, "3 days"], [7, "7 days"], [14, "14 days"], [30, "30 days"],
 ];
 
 const cloudLink = (text, href) => el("a", { text, href, target:"_blank", rel:"noopener noreferrer" });
@@ -97,10 +97,13 @@ dialog::backdrop { background:rgba(0,0,0,.42); }
 header, .option, footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 header { margin-bottom:8px; }
 .option { min-height:46px; border-top:1px solid var(--rv-line); }
+.under { margin-left:27px; }
+.under .option { border-top:0; }
+.under > .hint { margin-left:0; }
+.under > .hint--in { margin-left:27px; }
 .option label { cursor:pointer; flex:1; display:flex; align-items:center; gap:10px; min-height:42px; font-weight:600; }
 .option select { flex:none; min-height:36px; margin:6px 0; max-width:50%; background:var(--rv-surface-sunken); color:inherit;
   border:1px solid var(--rv-line); border-radius:var(--rv-radius-sm); font:inherit; padding:6px 8px; }
-.option + .hint--flush { margin-left:0; }
 .hint { margin:-4px 0 10px 27px; line-height:1.4; }
 .hints { line-height:1.4; }
 .hints { padding-left:16px; margin:4px 0 0; }
@@ -161,11 +164,21 @@ class SearchSettings extends HTMLElement {
         this._tested = el("span", {role:"status"})));
     this._cloudHints = el("div");
     this._days = el("select", {id:"thumb-days"});
+    this._wanted = el("input", {type:"checkbox", onchange: () => {
+      this._sync();
+      this._chosen.scrollIntoView({block:"nearest"});
+    }});
+    this._every = el("input", {type:"checkbox"});
+    this._chosen = el("div", {class:"under"},
+      el("div", {class:"option"}, el("label", {for:"thumb-days", text:"Go back"}), this._days),
+      el("p", {class:"hint small dim", text:"Made from the footage one at a time, while nobody is watching."}),
+      el("div", {class:"option"}, el("label", {}, this._every, "Include thumbs for recordings with no detection")),
+      el("p", {class:"hint hint--in small dim", text:"For cameras that record around the clock. Each makes about 290 recordings a day, which is 2 MB of thumbnails."}));
     this._thumbs = el("div", {},
-      el("div", {class:"option"}, el("label", {for:"thumb-days", text:"Thumbnails go back"}), this._days),
-      el("p", {class:"hint hint--flush small dim", text:"A recording without a snapshot gets a small picture from its own footage. These are a few KB each and made one at a time, while nobody is watching."}));
+      el("div", {class:"option"}, el("label", {}, this._wanted, "Thumbnails in the recordings list")),
+      el("p", {class:"hint small dim", text:"Adds a button beside the cameras that shows a small picture next to each recording."}),
+      this._chosen);
     this._details = el("div", {},
-      this._thumbs,
       option("search_external", "Host AI search processing externally"),
       el("p", {class:"hint small dim"}, "Run the search engine in Docker on another always-on computer, for example when Home Assistant runs on a Pi that is too slow. It still stays on your network. ",
         cloudLink("Setup guide", SEARCH_SETUP_URL)),
@@ -173,7 +186,8 @@ class SearchSettings extends HTMLElement {
       option("search_cloudflare", "Optional: double-check results with Cloudflare AI"),
       this._cloudHints,
       option("search_novelty", "Optional: let learning notice unusual-looking snapshots"),
-      el("p", {class:"hint small dim", text:"Adds one signal to Learning what is normal: how unlike a camera's usual view a detection's snapshot looks. It uses this AI search index. Everything else stays counting."}));
+      el("p", {class:"hint small dim", text:"Adds one signal to Learning what is normal: how unlike a camera's usual view a detection's snapshot looks. It uses this AI search index. Everything else stays counting."}),
+      this._thumbs);
     this._error = el("div", {role:"alert"});
     this._save = el("button", {type:"submit", class:"btn btn--primary", text:"Save"});
     this._dialog = el("dialog", {"aria-labelledby":"settings-title",
@@ -198,6 +212,7 @@ class SearchSettings extends HTMLElement {
     this._hide();
     this._details.hidden = !this._inputs.visual_search.checked;
     const external = !this._details.hidden && this._inputs.search_external.checked;
+    this._chosen.hidden = !this._wanted.checked;
     this._fields.hidden = this._url.disabled = this._token.disabled = !external;
   }
 
@@ -271,11 +286,13 @@ class SearchSettings extends HTMLElement {
     try { values = await this._request(); } catch { navigate(); return; }
     for (const [key,input] of Object.entries(this._inputs)) input.checked = values[key];
     // Home Assistant does not know this one until it restarts after an update.
-    this._thumbs.hidden = values.thumb_days === undefined;
+    this._thumbs.hidden = values.thumbnails === undefined;
+    this._wanted.checked = values.thumbnails;
     const days = THUMB_DAYS.some(([value]) => value === values.thumb_days) ? THUMB_DAYS
       : [...THUMB_DAYS, [values.thumb_days, `${values.thumb_days} days`]].sort((a, b) => a[0] - b[0]);
     this._days.replaceChildren(...days.map(([value, text]) => el("option", {value, text})));
     this._days.value = values.thumb_days;
+    this._every.checked = values.thumb_all;
     this._configured = values.cloud_configured;
     this._cloudHints.replaceChildren(cloudHints(values.cloud_daily_limit));
     this._savedExternal = values.search_external;
@@ -288,7 +305,11 @@ class SearchSettings extends HTMLElement {
 
   async _submit() {
     const fields = Object.fromEntries(Object.entries(this._inputs).map(([key,input])=>[key,input.checked]));
-    if (!this._thumbs.hidden) fields.thumb_days = Number(this._days.value);
+    if (!this._thumbs.hidden) {
+      fields.thumbnails = this._wanted.checked;
+      fields.thumb_days = Number(this._days.value);
+      fields.thumb_all = this._every.checked;
+    }
     if (!this._fields.hidden) {
       fields.search_url = this._url.value;
       fields.token = this._token.value;
@@ -296,13 +317,15 @@ class SearchSettings extends HTMLElement {
     this._save.disabled = true;
     try {
       await this._request(fields);
-      this._dialog.close();
+      // The page loads again as soon as Home Assistant is ready.
+      this._save.textContent = "Applying…";
       this.dispatchEvent(new CustomEvent("search-saved", {detail:fields.visual_search}));
     } catch (err) {
       this._error.textContent = err.code === "missing_search_app" ? "Install Stamina Search on this Home Assistant host first." :
         err.code === "invalid_search" ? "Check the address and token. A new address needs a new token." :
         "Could not save search settings. Try again.";
-    } finally { this._save.disabled = false; }
+      this._save.disabled = false;
+    }
   }
 }
 

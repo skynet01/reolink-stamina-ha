@@ -29,9 +29,12 @@ _LIKELY = {"person": 1.0, "animal": 0.9, "vehicle": 0.7}
 # cameras a statue was in 5 to 18 of 24, and somebody in the same seat in 3.
 _FIXED = {"person": 5, "animal": 5, "vehicle": 3}
 # The narrowest crop, as a part of the picture. Tighter ones are blurred, and lose the place.
-_NARROWEST = 0.35
+_NARROWEST = 0.2
+# Room left around it, and the shape of the picture in the list.
+_ROOM = 1.15
+_SHAPE = 4 / 3
 # A crop nearly as large as the picture shows nothing new.
-_WIDEST = 0.8
+_WIDEST = 0.85
 
 type Box = tuple[float, float, float, float]
 
@@ -157,24 +160,20 @@ def choose(
                 max(box[2], thing.box[2]),
                 max(box[3], thing.box[3]),
             )
-            if max(both[2] - both[0], both[3] - both[1]) < 0.55:
+            if max(both[2] - both[0], both[3] - both[1]) < 0.45:
                 box = both
     return index, box
 
 
 def crop(image: Image.Image, box: Box) -> Image.Image | None:
-    """Return the picture around the box in its own shape, or None if that is most of it."""
-    part = max(1.3 * max(box[2] - box[0], box[3] - box[1]), _NARROWEST)
-    if part > _WIDEST:
-        return None
-    left = min(max(0.0, (box[0] + box[2] - part) / 2), 1 - part)
-    top = min(max(0.0, (box[1] + box[3] - part) / 2), 1 - part)
+    """Return a 4:3 picture around the box, or None if that is most of the picture."""
     width, height = image.size
-    return image.crop(
-        (
-            round(left * width),
-            round(top * height),
-            round((left + part) * width),
-            round((top + part) * height),
-        )
-    )
+    wide, tall = (box[2] - box[0]) * width, (box[3] - box[1]) * height
+    # The list shows a 4:3 picture, so one of that shape loses nothing there.
+    high = min(max(_ROOM * tall, _ROOM * wide / _SHAPE, _NARROWEST * width / _SHAPE), height)
+    across = min(high * _SHAPE, width)
+    if across > _WIDEST * width and high > _WIDEST * height:
+        return None
+    left = min(max(0.0, ((box[0] + box[2]) * width - across) / 2), width - across)
+    top = min(max(0.0, ((box[1] + box[3]) * height - high) / 2), height - high)
+    return image.crop((round(left), round(top), round(left + across), round(top + high)))

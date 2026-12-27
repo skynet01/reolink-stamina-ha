@@ -120,10 +120,14 @@ class _Thumb(_Payload):
     keep_days: KeepDays
     # What the recorder detected, so the close-up is of that.
     kinds: list[Kind] = Field(default_factory=list, max_length=16)
+    # Nothing was detected, so there is nothing to look for: keep what the camera saw.
+    scene: bool = False
 
 
-# The list shows them 80 px wide or less, so this is sharp on a 2x or 3x screen at about 4 KB.
-_THUMB_SIZE = (192, 192)
+# The list shows them 92 px wide, so this is sharp on a 2x screen at about 6 KB.
+_THUMB_SIZE = (224, 224)
+# How the close-ups are cut. Raise it when that changes, and older pictures are made again.
+_LOOK = 2
 # How much the busiest part of a still must differ from the others, out of 255, to count.
 _STANDOUT = 6.0
 # What usually is in view of a camera is read from this many snapshots, two hours or more
@@ -364,8 +368,8 @@ class _Index:
 
         A detection snapshot inside the recording serves as one. It is copied, so the
         picture outlives the snapshot when list pictures are kept longer. When only asked
-        which there are, a picture from before the detector counts as missing: it is replaced
-        if the recording is still there, and shown until then.
+        which there are, a picture cut an older way counts as missing: it is replaced if the
+        recording is still there, and shown until then.
         """
         found: list[dict | None] = []
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
@@ -409,8 +413,8 @@ class _Index:
                         }
                     )
                 else:
-                    found.append({"at": at} if looked or self.detector is None else None)
-        return {"thumbs": found, "zoom": self.detector is not None}
+                    found.append({"at": at} if looked >= _LOOK or self.detector is None else None)
+        return {"thumbs": found, "zoom": self.detector is not None, "scenes": True}
 
     def add_thumb(self, request: _Thumb) -> dict:
         """Keep the most telling of these stills from one recording."""
@@ -419,7 +423,11 @@ class _Index:
             raise HTTPException(400, "Timestamp in the future")
         images = [_decode(still.image) for still in request.stills]
         times = [still.at for still in request.stills]
-        best, row = self._picture(request.camera, times, images, request.kinds)
+        if request.scene:
+            best = _standout(images)
+            row = _jpeg(images[best], _THUMB_SIZE, 60), None, _LOOK
+        else:
+            best, row = self._picture(request.camera, times, images, request.kinds)
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             if times[best] >= self._keep_thumbs(db, request.keep_days):
                 db.execute(
@@ -431,7 +439,7 @@ class _Index:
 
     def _picture(
         self, camera: str, times: list[int], images: list[Image.Image], kinds: list[str]
-    ) -> tuple[int, tuple[bytes, bytes | None, bool]]:
+    ) -> tuple[int, tuple[bytes, bytes | None, int]]:
         """Return the still to show, with its picture, the whole scene if that is a close-up."""
         chosen = None
         if self.detector is not None:
@@ -441,7 +449,7 @@ class _Index:
         best = chosen[0] if chosen else _standout(images)
         whole = _jpeg(images[best], _THUMB_SIZE, 60)
         close = crop(images[best], chosen[1]) if chosen else None
-        looked = self.detector is not None
+        looked = _LOOK if self.detector is not None else 0
         if close is None:
             return best, (whole, None, looked)
         return best, (_jpeg(close, _THUMB_SIZE, 60), whole, looked)

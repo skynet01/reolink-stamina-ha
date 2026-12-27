@@ -10,37 +10,40 @@
 import { el, icon } from "./dom.js";
 
 export const THUMB_STYLES = /* css */ `
-/* A fixed box whether or not a picture arrives, so no row changes height when one does. */
+/* A fixed box whether or not a picture arrives, so no row changes height when one does. It
+   takes most of the row, because a person in a small picture is a smudge. */
 .thumb {
   position: relative;
   flex: 0 0 auto;
-  width: 80px;
-  height: 45px;
-  border-radius: 8px;
+  width: 92px;
+  height: 69px;
+  border-radius: 9px;
   overflow: hidden;
   display: grid;
   place-items: center;
   background: color-mix(in srgb, var(--rv-text) 5%, transparent);
   color: color-mix(in srgb, var(--rv-text-dim) 45%, transparent);
 }
-.thumb .icon { --mdc-icon-size: 18px; width: 18px; height: 18px; }
+.thumb .icon { --mdc-icon-size: 22px; width: 22px; height: 22px; }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.event:has(> .thumb) { padding-block: 5px; padding-inline-start: 6px; }
+/* On a phone what was detected sits on the corner of the picture, to leave the room to it. */
 @media (max-width: 620px) {
-  .thumb { width: 64px; height: 40px; }
   .thumb ~ .side { gap: 8px; }
-  .event:has(> .thumb) { gap: 10px; padding-inline: 10px; }
+  .event:has(> .thumb) { gap: 10px; padding-inline-end: 10px; }
+  .thumb + .mark {
+    align-self: flex-end; z-index: 1; width: 24px; height: 24px; border-radius: 8px;
+    margin: 0 3px 3px -37px;
+    background: color-mix(in srgb, var(--mark-tone, var(--rv-tone-neutral)) 28%, var(--rv-surface));
+  }
+  .thumb + .mark .icon { --mdc-icon-size: 16px; width: 16px; height: 16px; }
 }
 @media (max-width: 360px) {
-  .thumb { width: 48px; height: 38px; }
+  .thumb { width: 76px; height: 57px; }
   .event:has(> .thumb) { gap: 8px; }
+  .thumb + .mark { margin-left: -35px; }
 }
 `;
-
-/** Why this browser cannot have thumbnails at all, or an empty string when it can. */
-export function thumbsNote(store) {
-  if (store.options.visual_search || store.loadingDevices || store.deviceError) return "";
-  return "Thumbnails need AI search, and only administrators see them. It is in the panel settings.";
-}
 
 export function thumbBox() {
   // The row already says what this is a picture of.

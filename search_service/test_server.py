@@ -564,7 +564,7 @@ class SearchTest(TestCase):
         self.assertIsNone(none)
         self.assertEqual(some["at"], at)
         with Image.open(BytesIO(b64decode(some["jpeg"]))) as image:
-            self.assertEqual(image.size, (192, 144))
+            self.assertEqual(image.size, (224, 168))
         self.assertEqual(self._thumbs((at - 5, at + 5), images=False), [{"at": at}])
         # The copy is not a second image to search.
         self.assertEqual(self._search([_window(at - 5, at + 5)])["indexed"], 1)
@@ -641,6 +641,11 @@ class SearchTest(TestCase):
         span = (at - 60, at - 50)
         self.assertEqual(self._thumbs(span, images=False), [{"at": at - 58}])
         self.assertTrue(self._thumbs(span)[0]["zoomed"])
+        # Cut an older way, it shows until there is a new one.
+        with closing(sqlite3.connect(self.folder / "frames.sqlite")) as db, db:
+            db.execute("UPDATE thumbs SET looked = 1")
+        self.assertEqual(self._thumbs(span, images=False), [None])
+        self.assertTrue(self._thumbs(span)[0]["zoomed"])
 
         def light(whole):
             windows = [{"camera": "front", "start": at - 60, "end": at - 50}]
@@ -648,7 +653,7 @@ class SearchTest(TestCase):
             reply = self.client.post("/thumbs", json=body).json()
             self.assertTrue(reply["zoom"])
             with Image.open(BytesIO(b64decode(reply["thumbs"][0]["jpeg"]))) as image:
-                self.assertEqual(image.size, (192, 108))
+                self.assertEqual(image.size, (224, 126) if whole else (224, 168))
                 return (np.asarray(image.convert("L")) > 200).mean()
 
         self.assertGreater(light(False), 1.5 * light(True))
@@ -664,6 +669,19 @@ class SearchTest(TestCase):
             index.expire()
         with closing(sqlite3.connect(self.folder / "frames.sqlite")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM thumbs").fetchone(), (0,))
+
+    def test_a_recording_without_a_detection_keeps_the_whole_scene(self):
+        """Nothing is looked for, so a parked car is not taken for what happened."""
+        index, at = self.client.app.state.index, self.at
+        index.detector = lambda *_, **__: self.fail("Looked")
+        still = self._still(at - 58, 400, 100, 480, 300)
+        body = {"camera": "front", "stills": [still], "keep_days": 1, "scene": True}
+        self.assertEqual(self.client.post("/thumb", json=body).json(), {"at": at - 58})
+        span = (at - 60, at - 50)
+        self.assertFalse(self._thumbs(span)[0]["zoomed"])
+        self.assertEqual(self._thumbs(span, images=False), [{"at": at - 58}])
+        reply = self.client.post("/thumbs", json={"windows": [], "keep_days": 1}).json()
+        self.assertTrue(reply["scenes"])
 
     def test_what_a_camera_always_shows_is_left_out(self):
         """Learned from its other snapshots, which are looked at once."""

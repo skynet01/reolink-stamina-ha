@@ -77,7 +77,9 @@ from .search_settings import (
     CONF_CLOUD,
     CONF_EXTERNAL,
     CONF_NOVELTY,
+    CONF_THUMB_ALL,
     CONF_THUMB_DAYS,
+    CONF_THUMBS,
     MAX_THUMB_DAYS,
     search_defaults,
     search_options,
@@ -212,10 +214,13 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
                     vol.Optional(
                         CONF_NOVELTY, default=defaults[CONF_NOVELTY]
                     ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_THUMBS, default=defaults[CONF_THUMBS]
+                    ): selector.BooleanSelector(),
                     vol.Optional(CONF_THUMB_DAYS, default=defaults[CONF_THUMB_DAYS]): vol.All(
                         selector.NumberSelector(
                             selector.NumberSelectorConfig(
-                                min=0,
+                                min=1,
                                 max=MAX_THUMB_DAYS,
                                 mode=selector.NumberSelectorMode.BOX,
                                 unit_of_measurement="days",
@@ -223,6 +228,9 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
                         ),
                         vol.Coerce(int),
                     ),
+                    vol.Optional(
+                        CONF_THUMB_ALL, default=defaults[CONF_THUMB_ALL]
+                    ): selector.BooleanSelector(),
                 }
             ),
         )

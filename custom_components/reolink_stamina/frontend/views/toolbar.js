@@ -8,7 +8,6 @@
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
 import { SHARED } from "../theme.js";
-import { thumbsNote } from "../thumbs.js";
 import { RANGE_PRESETS } from "../store.js";
 import {
   FILTER_GROUPS,
@@ -165,6 +164,7 @@ const STYLES = /* css */ `
 /* One item in the row, so where a phone wraps the cameras button this goes with it. */
 .cams-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .thumbs { flex: none; }
+.thumbs[hidden] { display: none; }
 .thumbs[aria-pressed="true"] {
   background: color-mix(in srgb, var(--rv-accent) 16%, transparent);
   color: color-mix(in srgb, var(--rv-accent) 85%, var(--rv-text));
@@ -446,7 +446,8 @@ export class StaminaToolbar extends HTMLElement {
     this._learned.hidden = !store.relevanceEnabled || store.cameras.length < 2;
 
     this._thumbs.setAttribute("aria-pressed", String(store.thumbnails));
-    this._thumbs.title = thumbsNote(store) || "Show a small picture beside each recording";
+    this._thumbs.hidden = !store.options.thumbnails;
+    this._thumbs.title = "Show a small picture beside each recording";
 
     // Date label
     this._dateLabel.textContent = store.isSingleDay

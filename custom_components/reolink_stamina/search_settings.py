@@ -16,11 +16,14 @@ CONF_EXTERNAL = "search_external"
 CONF_CLOUD = "search_cloudflare"
 # Optional learning signal: how unlike a camera's usual view a snapshot looks, from the index.
 CONF_NOVELTY = "search_novelty"
-# How many days of recordings get a small picture for the list. 0 leaves only the snapshots
-# AI search took of detections.
+# Small pictures in the recordings list, for whoever switches them on there.
+CONF_THUMBS = "thumbnails"
+# How many days of recordings get one.
 CONF_THUMB_DAYS = "thumb_days"
 DEFAULT_THUMB_DAYS = 7
 MAX_THUMB_DAYS = 30
+# Also for the recordings of a camera that never stops, in which nothing was detected.
+CONF_THUMB_ALL = "thumb_all"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -32,7 +35,9 @@ def search_defaults(options):
         CONF_EXTERNAL: options.get(CONF_EXTERNAL, bool(url and url != LOCAL_URL)),
         CONF_CLOUD: options.get(CONF_CLOUD, False),
         CONF_NOVELTY: options.get(CONF_NOVELTY, False),
+        CONF_THUMBS: options.get(CONF_THUMBS, False),
         CONF_THUMB_DAYS: options.get(CONF_THUMB_DAYS, DEFAULT_THUMB_DAYS),
+        CONF_THUMB_ALL: options.get(CONF_THUMB_ALL, False),
     }
 
 
@@ -103,8 +108,10 @@ async def search_options(hass: HomeAssistant, options, fields) -> dict[str, Any]
             CONF_EXTERNAL: False,
             CONF_CLOUD: False,
             CONF_NOVELTY: False,
-            # A length of time rather than a switch, so it is still there when search returns.
+            # Nothing runs without search, so these are still there when it returns.
+            CONF_THUMBS: values[CONF_THUMBS],
             CONF_THUMB_DAYS: values[CONF_THUMB_DAYS],
+            CONF_THUMB_ALL: values[CONF_THUMB_ALL],
         }
     if values[CONF_EXTERNAL]:
         url = fields.get(CONF_URL, "").strip().rstrip("/")

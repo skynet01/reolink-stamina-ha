@@ -189,6 +189,29 @@ reolink-event-player { flex: 1 1 auto; min-width: 0; }
 :host([resizing]) { cursor: col-resize; user-select: none; -webkit-user-select: none; }
 `;
 
+/**
+ * Load the page again once Home Assistant has taken the new settings.
+ *
+ * It sets the integration up again for them. For a few seconds, or half a minute shortly after
+ * a start, there is no such panel, and Home Assistant shows its first page instead.
+ */
+async function reloadPage(hass) {
+  const { href } = window.location;
+  const place = () => window.location.pathname.split("/")[1];
+  const panel = place();
+  let instead = null;
+  for (let tries = 0, here = 0; tries < 120 && here < 2; tries += 1) {
+    await new Promise((done) => setTimeout(done, 500));
+    if (place() !== panel) instead ??= place();
+    // Twice in a row, because it is also still there just before it goes.
+    const panels = await hass.callWS({ type: "get_panels" }).catch(() => ({}));
+    here = panels[panel] ? here + 1 : 0;
+  }
+  if (window.location.href === href) window.location.reload();
+  // Not when somebody has gone on to another page meanwhile.
+  else if (place() === instead) window.location.assign(href);
+}
+
 class ReolinkStaminaPanel extends HTMLElement {
   constructor() {
     super();
@@ -333,7 +356,7 @@ class ReolinkStaminaPanel extends HTMLElement {
 
     this._search = el("reolink-visual-search");
     this._searchSettings = el("reolink-search-settings");
-    this._searchSettings.addEventListener("search-saved", () => window.location.reload());
+    this._searchSettings.addEventListener("search-saved", () => reloadPage(this._hass));
     this._searchButton = el(
       "button",
       {

@@ -26,7 +26,7 @@ With search on, the chart of what a camera has learned shows a few snapshots fro
 
 ## Thumbnails in the recordings list
 
-The picture button beside the cameras button puts a small picture next to each recording. It is off by default and each browser remembers its own setting. Only administrators see thumbnails, the same as search.
+Turn on **Thumbnails in the recordings list** in the settings. The panel then has a picture button beside the cameras button, which puts a small picture next to each recording. Each browser remembers whether it was pressed. Only administrators see thumbnails, the same as search.
 
 A recording with a detection snapshot shows the first one. The others get a picture from their own footage, at a detection if there was one, or else the most telling of six stills spread over the recording. A person walking through the kitchen is picked over the empty kitchen.
 
@@ -36,7 +36,9 @@ Where a person, vehicle or animal set the camera off, the picture is a close-up 
 
 The model is [D-FINE nano](https://huggingface.co/onnx-community/dfine-nano-coco-ONNX), 15 MB and Apache-2.0. It runs on the CPU of a Raspberry Pi 5. [One benchmark](https://www.visionanalysis.org/articles/best-object-detection-rpi5) measured 230 ms a picture there, about a quarter of what indexing a snapshot for search is estimated to take. A recording without a detection takes up to six pictures. Pictures from before the update are made again in the background, for as long as the recording exists.
 
-**Thumbnails go back** in the settings says how many days get a picture, from 1 to 30. It is seven by default. **Detections only** never reads footage for a picture. The pictures are 192 pixels wide and about 4 KB, twice that for a close-up, so 400 recordings a day come to about 3 MB. They are kept beside the search index, are never searched, and are deleted once they are older than the setting. Update the search service together with the integration, or only detection snapshots show.
+**Go back** says how many days get a picture, from 1 to 30. It is seven by default. The pictures are 224 pixels wide and about 6 KB, twice that for a close-up, so 400 recordings a day come to about 4 MB. **Include thumbs for recordings with no detection** adds the hours in which nothing happened, for cameras that record around the clock. It is off by default because each such camera makes about 290 recordings of five minutes a day. That is 2 MB of pictures and about two minutes of the recorder's time. They are made after the pictures of detections, from one still in the middle, and always show the whole scene. Otherwise such a recording still gets its picture when it is on your screen in **All recordings**.
+
+Pictures are kept beside the search index, are never searched, and are deleted once they are older than the setting or when thumbnails are turned off. Update the search service together with the integration, or only detection snapshots show.
 
 ## Unusual-looking snapshots
 

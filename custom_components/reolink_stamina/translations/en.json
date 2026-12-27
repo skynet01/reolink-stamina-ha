@@ -28,7 +28,9 @@
           "search_external": "Use an external search service",
           "search_cloudflare": "Allow Cloudflare vision checks",
           "search_novelty": "Let learning notice unusual-looking snapshots",
-          "thumb_days": "Thumbnails go back"
+          "thumbnails": "Thumbnails in the recordings list",
+          "thumb_days": "Thumbnails go back",
+          "thumb_all": "Include thumbs for recordings with no detection"
         },
         "data_description": {
           "hide_timer": "On: person, vehicle and animal, with motion as a filter. Off also brings back scheduled and unlabelled recordings, which dominate a 24/7 recorder.",
@@ -38,7 +40,9 @@
           "search_external": "Leave off for the local Stamina Search app. Turn on to enter the address and token on the next page.",
           "search_cloudflare": "Optional. Set up Workers AI on the search host first. Open the Stamina panel settings for the setup guides.",
           "search_novelty": "Optional, off by default. Adds one signal to Learning what is normal: how unlike a camera's usual view a detection's snapshot looks, measured by the AI search index on your network. Everything else stays counting.",
-          "thumb_days": "Needs visual search. A recording without a snapshot gets a small picture from its own footage, while nobody is watching. 0 shows only the snapshots of detections."
+          "thumbnails": "Off by default. Needs visual search. Adds a button to the panel that shows a small picture beside each recording.",
+          "thumb_days": "A recording without a snapshot gets a small picture from its own footage, while nobody is watching.",
+          "thumb_all": "Off makes them only for recordings with a detection. A camera that records around the clock adds about 290 pictures a day, 6 KB each. Those with a detection go first."
         }
       },
       "external": {

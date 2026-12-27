@@ -356,7 +356,13 @@ async def test_search_settings_admin_and_local(hass, hass_ws_client, setup_searc
     with patch("custom_components.reolink_stamina.search_settings._pair", return_value="b" * 64):
         await client.send_json_auto_id({**cmd, "settings": settings})
         reply = await client.receive_json()
-    assert reply["result"] == {**settings, "search_novelty": False, "thumb_days": 7}
+    assert reply["result"] == {
+        **settings,
+        "search_novelty": False,
+        "thumbnails": False,
+        "thumb_days": 7,
+        "thumb_all": False,
+    }
     await hass.async_block_till_done()
     saved = setup_search.entry.options
     assert saved["search_url"] == "http://local-stamina-search:8099"

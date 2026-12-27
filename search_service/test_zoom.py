@@ -59,14 +59,16 @@ class ZoomTest(TestCase):
         self.assertEqual(choose([still], [], []), (0, (0.1, 0.4, 0.35, 0.8)))
         self.assertEqual(choose([[still[0], Found("person", 0.6, RIGHT)]], [], []), (0, LEFT))
 
-    def test_the_crop_keeps_the_shape_and_stays_inside(self):
+    def test_the_crop_has_the_shape_of_the_list_and_stays_inside(self):
         """However small the thing is, and wherever it stands."""
         image = Image.new("RGB", (640, 360))
-        self.assertEqual(crop(image, (0.5, 0.5, 0.51, 0.52)).size, (224, 126))
+        self.assertEqual(crop(image, (0.5, 0.5, 0.51, 0.52)).size, (128, 96))
         for corner in ((0, 0, 0.1, 0.4), (0.9, 0.6, 1, 1)):
             width, height = crop(image, corner).size
-            self.assertAlmostEqual(width / height, 640 / 360, delta=0.02)
-        self.assertIsNone(crop(image, (0.2, 0.1, 0.6, 0.9)))
+            self.assertAlmostEqual(width / height, 4 / 3, delta=0.02)
+        # Somebody as tall as the picture still gets the empty sides cut off.
+        self.assertEqual(crop(image, (0.3, 0, 0.5, 1)).size, (480, 360))
+        self.assertIsNone(crop(Image.new("RGB", (640, 480)), (0.05, 0.1, 0.95, 0.9)))
 
     def test_reading_the_model(self):
         """Boxes come out as corners, once per thing, without what no recorder detects."""
