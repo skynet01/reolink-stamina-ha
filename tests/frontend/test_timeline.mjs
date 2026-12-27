@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {
   cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, nextHit, placeTags, readZoom,
   cameraLanes, rangeEdges, recordingAt, recordingNear, rulerRow, saveZoom, timeAt, timelineClocks,
-  LANE_DOT, LANE_FIT, laneLayout, lanesWidth, selectedCameraCount,
+  LANE_DOT, LANE_FIT, laneBlock, laneLayout, lanesWidth, selectedCameraCount,
 } from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
 import { PlaybackSource } from "../../custom_components/reolink_stamina/frontend/playback/source.js";
@@ -55,6 +55,12 @@ assert.ok(one.start >= strip && one.pitch <= 32);
 const phone = laneLayout(390, 3, [strip], Infinity);
 assert.equal(phone.start, strip);
 assert.ok(phone.pitch > 44 && phone.thickness > 10 && phone.thickness <= 14);
+// There a recording fills most of its lane while few cameras share the screen, and is a bar again
+// with many; dots keep their thin rail.
+assert.ok(laneBlock(phone) > 50 && laneBlock(phone) < phone.pitch - 16);
+assert.equal(laneBlock({ pitch: 400, thickness: 14 }), 160);
+assert.equal(laneBlock({ pitch: 30, thickness: 9 }), 9);
+assert.equal(laneBlock({ pitch: 12, thickness: 4 }), 4);
 assert.deepEqual(lanes.map((lane) => lane.key), ["nvr|1", "nvr|0", "nvr|3", "other|0"]);
 assert.deepEqual(lanes.map((lane) => lane.rows.length), [1, 2, 0, 1]);
 assert.deepEqual(lanes.map((lane) => lane.blocks.length), [1, 1, 0, 1]);

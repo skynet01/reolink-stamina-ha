@@ -112,6 +112,15 @@ export function laneLayout(width, count, clear = [], max = LANE_MAX) {
   return { start: width - LANE_RIGHT - count * pitch, pitch, thickness };
 }
 
+/**
+ * How wide a recording is drawn on a phone: a block filling most of its lane, so that one,
+ * two or three cameras read as columns of recordings, down to a bar when many share the
+ * screen. A lane squeezed to dots keeps its thin rail.
+ */
+export function laneBlock({ pitch, thickness }) {
+  return pitch < LANE_DOT ? thickness : Math.max(thickness, Math.min(160, Math.round(pitch * 0.75 - 16)));
+}
+
 /** The column width that fits `count` lanes at full icon size beside a `reserve` label strip. */
 export function lanesWidth(count, reserve) {
   return Math.ceil(reserve + count * LANE_FIT + LANE_RIGHT);

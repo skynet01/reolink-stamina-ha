@@ -16,6 +16,7 @@ import {
   formatAge,
   formatDayLabel,
   isoDate,
+  formatRangeShort,
   parseIsoDate,
 } from "../format.js";
 
@@ -216,8 +217,8 @@ const STYLES = /* css */ `
 }
 
 /* Chips running off the screen's edge already say there are more of them, so a phone goes without
-   the count and its button. Its ranges are in the date's own popover. With the timeline open its bar has the
-   date and the cameras, so what they are is said once. */
+   the count and its button. Its ranges are in the date's own popover. The bar over the
+   timeline or the list has the date and the cameras, so they are said once. */
 :host([phone]) :is(.collapse--presets, .hidden-note),
 :host([ruler]) :is(.step, .anchor--date, .anchor--cams) { display: none; }
 @media (max-width: 700px) { :host([ruler]) .line1 > .spacer { display: none; } }
@@ -509,11 +510,7 @@ export class StaminaToolbar extends HTMLElement {
       ? formatDayLabel(store.startDate, this._locale)
       : `${formatDayLabel(store.startDate, this._locale)} – ${formatDayLabel(store.endDate, this._locale)}`;
     // A spelled-out range would push the arrows apart on a phone.
-    const short = (iso) =>
-      parseIsoDate(iso).toLocaleDateString(this._locale, { month: "short", day: "numeric" });
-    this._dateShort.textContent = store.isSingleDay
-      ? formatDayLabel(store.startDate, this._locale, "short")
-      : `${short(store.startDate)} – ${short(store.endDate)}`;
+    this._dateShort.textContent = formatRangeShort(store, this._locale);
     this._prev.disabled = !store.canShiftBack;
     this._next.disabled = !store.canShiftForward;
 

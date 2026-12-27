@@ -1,7 +1,7 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { CAMERA_STYLES, renderCameras } from "../cameras.js";
 import { SHARED } from "../theme.js";
-import { triggerMeta } from "../format.js";
+import { formatRangeShort, triggerMeta } from "../format.js";
 import { RANGE_PRESETS } from "../store.js";
 import { TIMELINE_WIDTH } from "../split.js";
 import {
@@ -11,7 +11,9 @@ import {
   hitSeek,
   laneLayout,
   lanesWidth,
-  layoutTags, nextHit,
+  laneBlock,
+  layoutTags,
+  nextHit,
   rangeEdges,
   readZoom,
   recordingAt,
@@ -31,6 +33,8 @@ const BAR_WIDTH = 12;
 const ICONS = BAR + BAR_WIDTH + 4;
 const CHIP = 22;
 const CHIP_STEP = CHIP + 2;
+/** How much larger a marker is drawn on a phone whose lanes have the room. */
+const CHIP_GROWS = 1.35;
 /** One character of the 11px monospace the times are set in, rounded up. */
 const CH = 6.6;
 /** The 10px monospace of the clock labels and the needle beside the lanes. */
@@ -42,8 +46,8 @@ const NAME_FONT = "600 11px system-ui,sans-serif";
 const NAME_FONT_PHONE = "600 12px system-ui,sans-serif";
 /** The shortest ruler that still has room for names along its lanes. */
 const NAMES_MIN_TRACK = 90;
-/** A lane at least this wide sets its camera's name across, ending in an ellipsis if it must. */
-const NAME_FLAT = 64;
+/** What a name set across takes besides its text: its padding, border and a gap to the next. */
+const NAME_PADS = 24;
 /** The least a fingertip should have to aim at, in either direction (Apple's 44pt). */
 const TOUCH = 44;
 /** How far apart two fingers move, as a ratio, for one step of zoom. */
@@ -170,7 +174,7 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tick span { position:absolute; top:-7px; left:${GUTTER}px; background:var(--rv-surface); color:var(--rv-text-dim); }
 .segment { left:${BAR}px; width:${BAR_WIDTH}px; border-radius:3px;
   background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
-.rail { position:absolute; top:-50%; height:200%; }
+.rail { position:absolute; }
 .rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
   transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
 .rail.hovered { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
@@ -184,6 +188,19 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .rail.selected::before { width:2px; background:var(--selection); }
 .rail .segment.active { background:var(--selection); box-shadow:0 0 0 1px var(--rv-surface); }
 .multi .rail .segment.active { transform:scaleX(1.5); }
+/* Neighbouring cameras: a line between them, or two look like one. */
+.multi .rail + .rail { box-shadow:-1px 0 0 color-mix(in srgb,var(--rv-text) 26%,var(--rv-surface)); }
+/* A phone with room for it draws recordings as blocks that fill the lane. */
+.block .segment { box-sizing:border-box; border-radius:6px;
+  border:1px solid color-mix(in srgb,var(--rv-accent) 80%,var(--rv-surface));
+  background:color-mix(in srgb,var(--rv-accent) 38%,var(--rv-surface)); }
+.block .rail .segment.active { transform:none; border-color:var(--selection); box-shadow:none;
+  background:color-mix(in srgb,var(--selection) 62%,var(--rv-surface)); }
+/* One camera there: the bar stays by the times, and each recording runs on across the view. */
+.single .segment { border-radius:5px 0 0 5px; }
+.single .segment::after { content:""; position:absolute; top:0; bottom:0; left:100%; width:var(--card);
+  border-radius:0 8px 8px 0; background:color-mix(in srgb,var(--rv-accent) 17%,transparent); }
+.single .segment.active::after { background:color-mix(in srgb,var(--selection) 34%,var(--rv-surface)); }
 .ruler.multi .tick { pointer-events:none; }
 .ruler.multi .tick::before { display:none; }
 .ruler.multi .tick span { z-index:4; padding:2px 4px; font-size:10px; border-radius:4px;
@@ -209,6 +226,11 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   box-sizing:border-box; border-radius:7px; font:600 9px/13px system-ui,sans-serif; text-align:center;
   color:var(--rv-surface); background:color-mix(in srgb,var(--chip-tone) 82%,var(--rv-text)); }
 .tag time { margin-left:2px; padding:0 1px; background:var(--rv-surface); color:var(--rv-text); white-space:nowrap; }
+.single .tag { gap:4px; }
+.single .tag .chip { flex:none; width:calc(${CHIP}px * var(--fit)); height:calc(${CHIP}px * var(--fit)); }
+.single .tag .icon { --mdc-icon-size:20px; width:20px; height:20px; }
+.single .tag time { margin-left:2px; padding:2px 6px; font-size:14px; border-radius:var(--rv-radius-pill);
+  background:color-mix(in srgb,var(--rv-surface) 78%,transparent); }
 .tag.lane { justify-content:center; transform:translateX(-50%); }
 .tag.lane .chip { flex:none; pointer-events:none; transform:scale(var(--fit)); transition:transform 120ms ease; }
 .tag.lane:is(:hover,:focus-visible,[aria-expanded="true"]) { z-index:3; }
@@ -253,7 +275,14 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 :host([phone]) .goto { padding:4px 10px 10px; order:0; flex:1 1 100%; min-width:0; }
 .bar button { display:inline-flex; align-items:center; justify-content:center; flex:none; gap:3px; min-width:40px;
   height:${TOUCH}px; padding:0 8px; font-size:13px; font-weight:600; color:var(--rv-text-dim); white-space:nowrap; }
-.bar button[hidden] { display:none; }
+.bar button[hidden], :host(:not([list])) .bar .step { display:none; }
+.bar .step { min-width:32px; padding:0; color:var(--rv-text-dim); }
+.bar button:disabled { opacity:.35; }
+/* Over the list the bar is all there is; what it opens lies over the rows. */
+:host([list]) { height:${TOUCH + 1}px; overflow:visible; }
+:host([list]) header { background:var(--rv-surface); }
+:host([list]) :is(.track,.zooms,[aria-label="Time"]) { display:none; }
+:host([list]) .goto:not([hidden]) { background:var(--rv-surface); border-bottom:1px solid var(--rv-line); box-shadow:var(--rv-shadow); }
 .bar .icon { --mdc-icon-size:21px; width:21px; height:21px; }
 .bar .arrow { --mdc-icon-size:16px; width:16px; height:16px; margin-left:-2px; opacity:.7; }
 .bar .which { min-width:0; flex:0 1 auto; }
@@ -266,8 +295,11 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 /* Held sideways the ruler has room for one camera of the list, so it takes the screen's height. */
 .shade[popover] { position:fixed; inset:0; z-index:auto; width:100%; height:100%; max-width:none; max-height:none; margin:0; border:0; box-sizing:border-box;
   color:inherit; padding:8px 8px 8px max(8px, var(--rv-safe-left, 0px)); }
-.shade > div { flex:0 1 360px; min-width:0; max-height:100%; box-sizing:border-box; display:flex; flex-direction:column; padding:8px;
+.shade > .sheet { flex:0 1 360px; min-width:0; max-height:100%; box-sizing:border-box; display:flex; flex-direction:column; padding:0 8px 8px;
   background:var(--rv-surface); border:1px solid var(--rv-line); border-radius:var(--rv-radius); box-shadow:var(--rv-shadow-lifted); }
+.sheet__head { flex:none; display:flex; align-items:center; justify-content:space-between; padding-left:8px; font:600 14px system-ui,sans-serif; }
+.sheet__head .icon-btn { width:${TOUCH}px; height:${TOUCH}px; margin-right:-8px; }
+.sheet__head + div { min-height:0; display:flex; flex-direction:column; }
 .shade .cams { min-height:0; max-height:none; overscroll-behavior:contain; }
 .shade .pop__foot { flex:none; }
 .shade .cam { min-height:${TOUCH}px; }
@@ -279,11 +311,17 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   .bar button { padding:0 3px; min-width:32px; }
 }
 .bar .when { flex:0 1 auto; min-width:0; }
-.bar .when span { overflow:hidden; }
+.bar .when span { overflow:hidden; text-overflow:ellipsis; }
+/* The list's bar has the most in it: on the smallest phones the words matter more than the arrows. */
+@container (max-width: 345px) {
+  :host([list]) .bar .arrow { display:none; }
+  :host([list]) .bar .step { min-width:26px; }
+  :host([list]) .bar button { padding:0 3px; min-width:32px; }
+}
 .goto .zooms { display:flex; align-items:center; margin-left:auto; }
 :host([phone]) .name { font:${NAME_FONT_PHONE}; }
-.names.flat .name { max-height:none; padding:4px 9px; }
-.names.flat .name span { writing-mode:horizontal-tb; transform:none; max-width:100%; max-height:none; }
+.names.flat .name { max-height:none; padding:3px 9px; }
+.names.flat .name span { writing-mode:horizontal-tb; transform:none; line-height:1.4; max-width:100%; max-height:none; }
 .scrub { position:absolute; top:8px; left:50%; z-index:4; transform:translateX(-50%); max-width:calc(100% - 16px);
   box-sizing:border-box; padding:6px 12px; border-radius:var(--rv-radius-pill); pointer-events:none;
   background:#c62828; color:white; font:600 14px system-ui,sans-serif; white-space:nowrap;
@@ -408,7 +446,16 @@ class RecordingTimeline extends HTMLElement {
         this._toggleCameras(false);
         this._which.focus();
       },
-    }, this._camsPop);
+    }, el("div", { class: "sheet" },
+      el("div", { class: "sheet__head" }, el("strong", { text: "Cameras" }),
+        el("button", {
+          type: "button", class: "icon-btn", title: "Close", "aria-label": "Close the camera list",
+          onclick: () => {
+            this._toggleCameras(false);
+            this._which.focus();
+          },
+        }, icon("mdi:close"))),
+      this._camsPop));
     this._when = tool("when", "Choose days or go to a time", () => this._toggleGoto(this._goto.hidden), (this._whenDay = el("span")),
       icon("mdi:chevron-down", "arrow"));
     this._back = tool("back", "Back to the playing clip", () => this.act("playing"), icon("mdi:crosshairs-gps"));
@@ -417,9 +464,12 @@ class RecordingTimeline extends HTMLElement {
       this._toggleCameras(false);
       this.dispatchEvent(new CustomEvent("timeline-close"));
     };
-    this._bar = el("div", { class: "bar" }, this._which, this._when, el("span", { class: "spacer" }),
-      this._back, this._jump,
-      tool("close", "Close timeline", shut, icon("mdi:close")));
+    // Over the list the same bar steps through the days too, and leads back to the timeline.
+    this._prev = tool("step", "Previous", () => this._store?.shiftDays(-1), icon("mdi:chevron-left"));
+    this._next = tool("step", "Next", () => this._store?.shiftDays(1), icon("mdi:chevron-right"));
+    this._shut = tool("close", "Close timeline", shut, icon("mdi:close"));
+    this._bar = el("div", { class: "bar" }, this._which, this._prev, this._when, this._next, el("span", { class: "spacer" }),
+      this._back, this._jump, this._shut);
     // The phone's one date control: a range to show, or a moment to go to.
     this._presets = el("div", { class: "presets", role: "group", "aria-label": "Days shown" },
       ...RANGE_PRESETS.map(({ id, label }) => el("button", {
@@ -446,6 +496,8 @@ class RecordingTimeline extends HTMLElement {
       this._shade,
     );
     this._resize = new ResizeObserver(() => {
+      // Turned while the camera list hung from the bar: it would hang from where the bar was.
+      if (this._isList && this._shade.style.top) this._toggleCameras(false);
       this._draw();
       this._placeEdges();
     });
@@ -504,7 +556,7 @@ class RecordingTimeline extends HTMLElement {
     }
   }
 
-  connectedCallback() { this._resize.observe(this._track); }
+  connectedCallback() { this._resize.observe(this._isList ? this : this._track); }
   disconnectedCallback() {
     this._resize.disconnect();
     this._cancel();
@@ -574,7 +626,12 @@ class RecordingTimeline extends HTMLElement {
       this._placeEdges();
       this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
       // A phone's bar says the day and has the same two buttons.
-      this._whenDay.textContent = store?.startDate ? this._clocks.date.format(this._edges?.start ?? new Date(store.startDate + "T00:00")) : "";
+      this._whenDay.textContent = !store?.startDate ? "" : this._isList ? formatRangeShort(store, locale?.language)
+        : this._clocks.date.format(this._edges?.start ?? new Date(store.startDate + "T00:00"));
+      if (this._isList && store) {
+        this._prev.disabled = !store.canShiftBack;
+        this._next.disabled = !store.canShiftForward;
+      }
       this._back.hidden = true;
       return;
     }
@@ -648,6 +705,16 @@ class RecordingTimeline extends HTMLElement {
    * On a phone: touch-sized controls, pinch to zoom, the scrub readout, and the last recording
    * played stays marked after the player closes so the way back is obvious.
    */
+  /** Only the bar, over the list: the cameras and days it shows, without a ruler. */
+  set list(list) {
+    this._isList = list;
+    this.toggleAttribute("list", list);
+    this._track.hidden = list;
+    this._shut.title = "Show the timeline";
+    this._shut.setAttribute("aria-label", "Show the timeline");
+    this._shut.replaceChildren(icon("mdi:chart-timeline"));
+  }
+
   set phone(phone) {
     if (this._phone === phone) return;
     this._phone = phone;
@@ -1073,7 +1140,8 @@ class RecordingTimeline extends HTMLElement {
     if (open) this._toggleCameras(false);
     this._when.setAttribute("aria-expanded", String(open));
     if (!open) return this._quietly(() => (this._phone ? this._when : this._gotoButton).focus());
-    const at = new Date(Number.isFinite(this._center) ? this._center : Date.now());
+    const at = new Date(this._isList && this._store?.endDate ? this._store.endDate + "T00:00"
+      : Number.isFinite(this._center) ? this._center : Date.now());
     const pad = (n) => String(n).padStart(2, "0");
     this._gotoDate.value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
     this._gotoTime.value = `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
@@ -1127,6 +1195,10 @@ class RecordingTimeline extends HTMLElement {
 
   /** Put the needle on the present, loading today first if it is not one of the chosen days. */
   _jumpNow() {
+    if (this._isList) {
+      this._store?.showToday();
+      return this.dispatchEvent(new CustomEvent("list-top"));
+    }
     this._cancel();
     this._dismiss();
     if (this._store?.showToday()) this._toNow = Date.now() + 15_000;
@@ -1147,7 +1219,11 @@ class RecordingTimeline extends HTMLElement {
     const shade = this._shade;
     if (shade.hidden === !open) return;
     shade.hidden = !open;
-    if (open && window.innerHeight < SHORT && shade.showPopover) {
+    // Over the list it hangs from the bar, down the rest of the screen.
+    const over = open && this._isList && window.innerHeight >= SHORT;
+    shade.style.top = over ? Math.round(this._bar.getBoundingClientRect().bottom) + "px" : "";
+    shade.style.height = over ? "auto" : "";
+    if (open && (over || window.innerHeight < SHORT) && shade.showPopover) {
       shade.setAttribute("popover", "manual");
       shade.showPopover();
     } else if (!open && shade.hasAttribute("popover")) {
@@ -1241,7 +1317,8 @@ class RecordingTimeline extends HTMLElement {
     const multi = this._lanes.length > 1;
     const icons = multi ? kinds.slice(0, 1) : kinds.length > 3 ? kinds.slice(0, 2) : kinds;
     const extra = multi ? 0 : kinds.length - icons.length;
-    const room = width - GUTTER - ICONS - (icons.length + (extra ? 1 : 0)) * CHIP_STEP - 2;
+    const grown = this._phone && !multi ? CHIP_GROWS : 1;
+    const room = (width - GUTTER - ICONS - 2) / grown - (icons.length + (extra ? 1 : 0)) * CHIP_STEP;
     const options = !multi && lead.exact
       ? [this._clocks.seconds.format(lead.time), this._clocks.clock.format(lead.time)] : [];
     const text = options.find((option) => option.length * CH <= room) || "";
@@ -1623,12 +1700,20 @@ class RecordingTimeline extends HTMLElement {
     const multi = count > 1;
     this._layer.classList.toggle("multi", multi);
     const strips = this._labelStrips;
-    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock], this._full || width > WIDE ? Infinity : undefined) : null;
+    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock], this._full || this._phone || width > WIDE ? Infinity : undefined) : null;
     const left = multi ? lanes.start : BAR;
     this._pitch = multi ? lanes.pitch : BAR_WIDTH;
-    const thickness = multi ? lanes.thickness : BAR_WIDTH;
+    const block = Boolean(multi && this._phone && laneBlock(lanes) > lanes.thickness);
+    const thickness = block ? laneBlock(lanes) : multi ? lanes.thickness : BAR_WIDTH;
+    const single = Boolean(this._phone && !multi);
+    this._layer.classList.toggle("block", block);
+    this._layer.classList.toggle("single", single);
+    if (single) this._layer.style.setProperty("--card", Math.max(0, width - BAR - BAR_WIDTH - 8) + "px");
     this._layer.style.setProperty("--thickness", thickness + "px");
-    this._layer.style.setProperty("--fit", Math.min(1, this._pitch / (CHIP + 2)));
+    const fit = single ? CHIP_GROWS : Math.min(this._phone ? CHIP_GROWS : 1,
+      Math.max(this._pitch / (this._phone ? 2 * CHIP : CHIP_STEP), Math.min(1, this._pitch / CHIP_STEP)));
+    this._layer.style.setProperty("--fit", fit);
+    const chip = Math.max(CHIP, CHIP * fit);
     const bar = (lane, start, end, name) => {
       if (end < bottom || start > top) return;
       const size = (end - start) / this._scale;
@@ -1641,7 +1726,7 @@ class RecordingTimeline extends HTMLElement {
     const focus = this._focus;
     for (const [i, lane] of this._lanes.entries()) {
       lane.rail = el("div", { class: "rail", dataset: { name: lane.name, key: lane.key },
-        style: { top: -this._buffer + "px", left: left + i * this._pitch + "px", width: this._pitch + "px" } });
+        style: { top: -this._buffer + "px", height: height + 2 * this._buffer + "px", left: left + i * this._pitch + "px", width: this._pitch + "px" } });
       nodes.push(lane.rail);
       lane.x = left + (i + 0.5) * this._pitch;
       for (const { start, end } of lane.blocks) bar(lane, start, end, "segment");
@@ -1650,10 +1735,11 @@ class RecordingTimeline extends HTMLElement {
         bar(lane, Date.parse(this._selected.start), Date.parse(this._selected.end), "segment active");
       }
       const groups = layoutTags(lane.hits, (t) => y(t) + this._buffer, {
-        size: CHIP, height: height + 2 * this._buffer,
+        size: chip, height: height + 2 * this._buffer,
       });
       for (const tag of groups) {
-        tag.top -= this._buffer;
+        // A larger marker is drawn around the middle of an ordinary one.
+        tag.top += (chip - CHIP) / 2 - this._buffer;
         tag.pos -= this._buffer;
         tag.first -= this._buffer;
         tag.last -= this._buffer;
@@ -1724,9 +1810,10 @@ class RecordingTimeline extends HTMLElement {
     if (!layout) return this._names.replaceChildren();
     const font = this._phone ? NAME_FONT_PHONE : NAME_FONT;
     const longest = Math.max(...this._lanes.map((lane) => textWidth(lane.name, font)));
-    // Lanes wide enough for every name set across read far better than names on end, and
-    // the full-screen timeline on a phone often has them: three cameras, or ten held sideways.
-    const flat = Boolean(this._full) && (longest <= layout.pitch - 6 || layout.pitch >= NAME_FLAT);
+    // Lanes wide enough for every name set across read far better than names on end, and a
+    // phone often has them: three cameras, or ten held sideways. One that would be cut short
+    // turns them all on end, where there is room for the whole of it.
+    const flat = Boolean(this._full || this._phone) && longest + NAME_PADS <= layout.pitch;
     this._names.classList.toggle("flat", flat);
     this._names.replaceChildren(...this._lanes.map((lane, i) => {
       const node = el("button", {

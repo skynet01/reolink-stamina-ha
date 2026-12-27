@@ -58,6 +58,10 @@ export const TOKENS = /* css */ `
   --rv-shadow-lifted: 0 6px 24px rgba(0, 0, 0, 0.16);
   --rv-ease: cubic-bezier(0.2, 0, 0.2, 1);
 }
+/* A theme can pair a light accent with a text color meant for a dark one: dark ink then. */
+@supports (color: oklch(from red l c h)) {
+  :host { --rv-text-on-accent: oklch(from var(--rv-accent) calc(0.18 + 0.82 * clamp(0, (0.74 - l) * 1000, 1)) 0 0); }
+}
 `;
 
 export const BASE = /* css */ `

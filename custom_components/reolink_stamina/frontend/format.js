@@ -190,6 +190,13 @@ export function formatDayLabel(isoValue, locale, style = "long") {
   });
 }
 
+/** The days on screen, short enough for a phone's bar. */
+export function formatRangeShort({ startDate, endDate }, locale) {
+  if (startDate === endDate) return formatDayLabel(startDate, locale, "short");
+  const short = (iso) => parseIsoDate(iso).toLocaleDateString(locale, { month: "short", day: "numeric" });
+  return `${short(startDate)} – ${short(endDate)}`;
+}
+
 export function streamLabel(stream) {
   switch (stream) {
     case "main":

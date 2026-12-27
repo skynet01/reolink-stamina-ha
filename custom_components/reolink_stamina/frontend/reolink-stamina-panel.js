@@ -47,6 +47,8 @@ import "./views/event-list.js";
 import "./views/relevance-sheet.js";
 import "./views/player.js";
 
+/** How tall the bar over the list is on a phone: a finger, and its line. */
+const LIST_BAR = 45;
 /** A drag on the player faster than this, in pixels per ms, opens or closes the controls by itself. */
 const PULL_FLICK = 0.2;
 const SETTLE_MS = 240;
@@ -59,8 +61,10 @@ const STYLES = /* css */ `
      the two differ by the height of the browser's own chrome, and a panel that much taller
      than the window is what put a scrollbar on a page with nothing to scroll. The vh line
      stays as the fallback for engines that do not know dvh. */
-  height: 100vh;
-  height: 100dvh;
+  height: calc(100vh - var(--rv-above, 0px));
+  height: calc(100dvh - var(--rv-above, 0px));
+  /* Down to the edge of the screen, over the room Home Assistant leaves for the home bar. */
+  margin-bottom: calc(-1 * var(--rv-below, 0px));
   background: var(--rv-bg);
   overflow: hidden;
   /* Nothing here scrolls the page, so a swipe that runs past the end of a list should not
@@ -201,6 +205,16 @@ reolink-recording-timeline {
 :host([data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
   padding-bottom: var(--rv-safe-bottom);
 }
+/* The list's own bar on a phone: over the rows, and with a clip playing between the two. */
+:host([data-phone]:not([data-timeline])) .split { flex-direction: column; }
+:host([data-phone]:not([data-timeline])) .pane-list { flex: 1 1 0; min-height: 0; }
+.list-bar { flex: none; position: relative; z-index: 2; }
+:host([data-phone][data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .list-bar {
+  position: fixed; left: 0; right: 0; top: calc(var(--rv-pull) + var(--rv-player-h)); bottom: auto; z-index: 12;
+}
+:host([data-phone][data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
+  top: calc(var(--rv-pull) + var(--rv-player-h) + ${LIST_BAR}px);
+}
 /* The line between the two, and the handle on it. */
 .sheet-grip {
   position: fixed; left: 0; right: 0; top: calc(var(--rv-pull) + var(--rv-player-h)); height: 1px; z-index: 12;
@@ -232,6 +246,13 @@ reolink-recording-timeline {
   :host([data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
     top: var(--rv-pull); right: auto; width: calc(var(--rv-drawer) + var(--rv-safe-left));
     padding-top: max(0px, var(--rv-safe-top) - var(--rv-pull)); padding-left: var(--rv-safe-left);
+  }
+  :host([data-phone][data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .list-bar {
+    top: var(--rv-pull); right: auto; width: calc(var(--rv-drawer) + var(--rv-safe-left)); box-sizing: border-box;
+    padding: max(0px, var(--rv-safe-top) - var(--rv-pull)) 0 0 var(--rv-safe-left);
+  }
+  :host([data-phone][data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
+    top: calc(var(--rv-pull) + max(0px, var(--rv-safe-top) - var(--rv-pull)) + ${LIST_BAR}px); padding-top: 0;
   }
   .sheet-grip {
     top: var(--rv-pull); bottom: 0; right: auto; left: calc(var(--rv-drawer) + var(--rv-safe-left)); height: auto; width: 1px;
@@ -266,7 +287,7 @@ reolink-recording-timeline {
  */
 :host([data-phone][data-timeline]) .split:not(:has(> .pane-player:not([hidden]))) reolink-recording-timeline {
   position: absolute; inset: 0; z-index: 3; flex: none;
-  border: none; padding: 0 var(--rv-safe-right) 0 var(--rv-safe-left);
+  border: none; padding: 0;
 }
 :host([data-phone][data-timeline]) .split:not(:has(> .pane-player:not([hidden]))) .pane-list { visibility: hidden; }
 
@@ -377,6 +398,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this.removeEventListener("keydown", this._onKeydown);
     this._sizeObserver?.disconnect();
     this._sizeObserver = null;
+    this._frameObserver?.disconnect();
     this._store?.destroy();
   }
 
@@ -614,7 +636,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._player.addEventListener("fill-screen", ({ detail }) => {
       this.toggleAttribute("data-fill", detail.filling);
       // Covered by the picture, so out of reach of the keyboard as well.
-      for (const pane of [this._toolbar, this._list, this._timeline]) pane.inert = detail.filling;
+      for (const pane of [this._toolbar, this._listBar, this._list, this._timeline]) pane.inert = detail.filling;
       this._applyLayout();
     });
     this._player.addEventListener("toggle-controls", () => this._setPulled(!this._pulled));
@@ -636,7 +658,15 @@ class ReolinkStaminaPanel extends HTMLElement {
       onpointerdown: (event) => this._onSheetDown(event),
       onkeydown: (event) => this._onSheetKey(event),
     });
-    this._split = el("div", { class: "split" }, this._timeline, this._timelineGrip, this._list, this._gutter, this._playerPane, this._sheetGrip);
+    // On a phone the list has the timeline's bar, over the rows or under the video.
+    this._listBar = el("reolink-recording-timeline", { class: "list-bar", hidden: true });
+    this._listBar.list = true;
+    this._listBar.addEventListener("timeline-close", () => this._store.toggleTimeline());
+    this._listBar.addEventListener("list-top", () => {
+      this._listAt = null;
+      this._list.scrollTop = 0;
+    });
+    this._split = el("div", { class: "split" }, this._timeline, this._timelineGrip, this._listBar, this._list, this._gutter, this._playerPane, this._sheetGrip);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
@@ -691,6 +721,23 @@ class ReolinkStaminaPanel extends HTMLElement {
       this._applyLayout();
     });
     this._sizeObserver.observe(this);
+    // Its border box, because what is watched for is its padding.
+    const frame = this.parentElement;
+    if (!frame) return;
+    this._frameObserver = new ResizeObserver(() => this._fitFrame(frame));
+    this._frameObserver.observe(frame, { box: "border-box" });
+    this._fitFrame(frame);
+  }
+
+  /**
+   * Leave out what Home Assistant keeps clear above and below the panel. In the Companion app
+   * that is the status bar and the home bar, and a panel as tall as the screen inside them
+   * made the page scroll, until the controls were under the status bar.
+   */
+  _fitFrame(frame) {
+    const { paddingTop, paddingBottom } = getComputedStyle(frame);
+    this.style.setProperty("--rv-above", paddingTop);
+    this.style.setProperty("--rv-below", paddingBottom);
   }
 
   /** Side by side, or the player over the list — and if side by side, how wide. */
@@ -733,7 +780,9 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._syncSheet(playing && !this._layoutSplit && !this.hasAttribute("data-fill"));
     // What the timeline's own bar says on a phone, the toolbar need not say again.
     this._toolbar.toggleAttribute("phone", this._phone);
-    this._toolbar.toggleAttribute("ruler", this._phone && Boolean(placement));
+    this._toolbar.toggleAttribute("ruler", this._phone);
+    this._listBar.hidden = !this._phone || Boolean(placement);
+    this._listBar.phone = this._phone;
     // On a phone the timeline is the whole view until something plays.
     this._timeline.phone = Boolean(placement) && this._phone;
     this._timeline.full = Boolean(placement) && this._phone && this._playerPane.hidden;
@@ -1150,6 +1199,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     const ruler = store.timeline
       ? parked || rulerRow(store.events, selected, this._timeline.row, store.startDate && rangeEdges(store).end) : null;
     this._timeline.update(store, ruler, selected?.id, this._hass?.locale, this._pendingSeek);
+    this._listBar.update(store, null, null, this._hass?.locale);
     this._player.store = store;
     this._player.api = this._api;
     if (selected) {
