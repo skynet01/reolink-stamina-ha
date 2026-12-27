@@ -31,3 +31,13 @@ assert.equal(store.cameras.length, 2);
 store.api.saveCamera = async () => { throw new Error("offline"); };
 await assert.rejects(store.saveCamera("a", 0, [], ""));
 assert.equal(store.cameraTags, settings);
+
+// Home Assistant's polyfill replaces form.elements with a collection that cannot be looped
+// over, so a form handler written against the browser's own one fails silently there.
+const { readdirSync, readFileSync } = await import("node:fs");
+const front = new URL("../../custom_components/reolink_stamina/frontend/", import.meta.url);
+for (const name of readdirSync(front, { recursive: true })) {
+  if (!name.endsWith(".js") || name.startsWith("vendor")) continue;
+  const code = readFileSync(new URL(name, front), "utf8").replace(/\/\/.*$/gm, "");
+  assert.ok(!/\.elements\b/.test(code), `${name} uses form.elements`);
+}

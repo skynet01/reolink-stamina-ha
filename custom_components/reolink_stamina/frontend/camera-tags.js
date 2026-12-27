@@ -103,34 +103,48 @@ function editCamera(toolbar, store, entry, camera, key) {
   }
   input.addEventListener("input", update);
   update();
-  const colors = el("fieldset", {}, el("legend", { text: "Camera color" }));
+  // A swatch alone does not say which color it is, or that the crossed one means none.
+  const colorName = (name) => (name ? name[0].toUpperCase() + name.slice(1) : "None");
+  const chosen = el("span", { class: "dim" });
+  const showColor = () => { chosen.textContent = colorName(colors.querySelector("input:checked")?.value); };
+  const colors = el("fieldset", { onchange: () => showColor() },
+    el("legend", {}, "Camera color ", chosen));
   for (const name of ["", ...Object.keys(palette)]) {
-    const label = name || "Default";
+    const label = colorName(name);
     colors.append(el("input", { type: "radio", name: "color", value: name, title: label,
       "aria-label": label, checked: (settings?.color || "") === name,
       style: { background: cameraColor(name) || "linear-gradient(135deg, transparent 46%, var(--rv-text-dim) 47% 53%, transparent 54%)" },
     }));
   }
+  showColor();
   const save = el("button", { type: "submit", class: "btn btn--primary", text: "Save" });
   const error = el("div", { role: "alert" });
+  // Not form.elements: Home Assistant's custom element polyfill swaps it for a collection
+  // that throws when looped over, which used to end the save before it was sent.
+  const busy = (on) => {
+    for (const control of form.querySelectorAll("input, button")) control.disabled = on;
+  };
   const form = el("form", { onsubmit: async (e) => {
     e.preventDefault();
     if (save.disabled) return;
-    for (const control of form.elements) control.disabled = true;
+    error.textContent = "";
     try {
-      await store.saveCamera(entry, camera.channel, parseTags(input.value), form.elements.color.value);
+      const color = colors.querySelector("input:checked")?.value || "";
+      busy(true);
+      await store.saveCamera(entry, camera.channel, parseTags(input.value), color);
       dialog.close();
-    } catch {
-      error.textContent = "Could not save camera settings";
-      for (const control of form.elements) control.disabled = false;
+    } catch (err) {
+      busy(false);
+      error.textContent = "Could not save camera settings" + (err?.message ? `: ${err.message}` : "");
     }
   } },
     el("h2", { class: "h2", id: "camera-title", tabindex: "-1", autofocus: true, text: camera.name }),
     el("label", { for: "camera-tags", text: "Tags (comma separated)" }), input, choices, colors, error,
-    el("div", { class: "row" },
+    el("div", { class: "row camera-editor__foot" },
       el("button", { type: "button", class: "btn btn--quiet", text: "Clear", onclick: () => {
         input.value = "";
         colors.querySelector("input").checked = true;
+        showColor();
         update();
       } }),
       el("div", { class: "spacer" }),
@@ -138,16 +152,19 @@ function editCamera(toolbar, store, entry, camera, key) {
   dialog.append(form);
   toolbar.shadowRoot.append(dialog);
   dialog.showModal();
-  if (matchMedia("(pointer: fine)").matches) input.focus();
+  if (matchMedia("(pointer: fine)").matches) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
 }
 
 export const CAMERA_STYLES = /* css */ `
 .anchor--cams .pop:not([hidden]) { display:flex; flex-direction:column; max-height:calc(100dvh - 235px); }
-.anchor--cams .pop .cams { min-height:0; }
+/* The popover is what is bounded, by the screen; a second limit here hid the last cameras. */
+.anchor--cams .pop .cams { min-height:0; max-height:none; }
 .anchor--cams .pop .tag-filter, .anchor--cams .pop .pop__foot { flex:none; }
 @media (max-height:480px) {
   .anchor--cams .pop:not([hidden]) { position:fixed; top:8px; margin-top:0; max-height:calc(100dvh - 16px); }
-  .anchor--cams .pop .cams { max-height: none; }
 }
 .camera-row { display:flex; align-items:center; gap:4px; }
 .camera-row .cam { flex:1; min-width:0; }
@@ -161,11 +178,16 @@ export const CAMERA_STYLES = /* css */ `
   border-radius:var(--rv-radius-sm); padding:9px 10px; font:inherit;
 }
 .tag-filter { width:100%; margin-block-end:4px; font-size:.88rem; }
-.camera-editor { width:min(380px,calc(100vw - 24px)); padding:18px; border-radius:var(--rv-radius);
+.camera-editor { width:min(380px,calc(100vw - 24px)); padding:18px; scroll-padding-bottom:80px; border-radius:var(--rv-radius);
   box-shadow:var(--rv-shadow-lifted); max-height:90dvh; overflow:auto; }
 .camera-editor::backdrop { background:rgb(0 0 0 / .38); }
 .camera-editor form { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 .camera-editor h2 { overflow-wrap:anywhere; }
+/* Focused so a phone does not open its keyboard, not because it is a control. */
+.camera-editor h2:focus { outline:none; }
+/* Always in reach: on a phone held sideways the form is taller than the screen. */
+.camera-editor__foot { position:sticky; bottom:-18px; margin:0 -18px -18px; padding:10px 18px 14px;
+  background:var(--rv-surface); }
 .camera-editor label,.camera-editor legend { font-size:.84rem; font-weight:600; }
 .camera-editor fieldset { display:flex; gap:8px; flex-wrap:wrap; padding:0; margin:0; border:0; min-width:0; }
 .camera-editor legend { margin-bottom:10px; padding:0; }
@@ -173,14 +195,16 @@ export const CAMERA_STYLES = /* css */ `
   border:1px solid var(--rv-line); border-radius:50%; }
 .camera-editor input[type=radio]:checked { box-shadow:0 0 0 2px var(--rv-surface),0 0 0 4px var(--rv-text); }
 .camera-editor input:focus-visible { outline:2px solid var(--rv-accent); outline-offset:4px; }
+.camera-editor input[type=text]:focus-visible { outline-offset:-1px; }
 @media (pointer:coarse) {
   .camera-gear, .camera-editor .btn { min-width:44px; min-height:44px; }
   .camera-editor input[type=text] { font-size:16px; }
   .camera-editor fieldset { display:grid; grid-template-columns:repeat(5, 1fr); justify-items:center; gap:4px; }
   .camera-editor input[type=radio] { width:44px; height:44px; border:6px solid var(--rv-surface); }
+  .camera-editor input[type=radio][value=""] { box-shadow:inset 0 0 0 1px var(--rv-line); }
   .camera-editor input[type=radio]:checked { box-shadow:inset 0 0 0 2px var(--rv-surface); outline:2px solid var(--rv-text); outline-offset:-4px; }
   .tag-choices button { min-height:36px; }
-  .camera-editor .row { flex-wrap:wrap; gap:4px; }
+  .camera-editor .row { gap:4px; }
 }
 .camera-editor [role=alert]:empty { display:none; }
 .tag-choices { display:flex; gap:6px; flex-wrap:wrap; max-height:132px; overflow:auto; padding:3px; }
