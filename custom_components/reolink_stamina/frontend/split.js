@@ -56,6 +56,30 @@ const OPENING_SHARE = 0.46;
 /** And what that share is capped at, so the picture does not run away with a wide screen. */
 const OPENING_MAX = 760;
 
+/** The least the player keeps when it shares the screen: its seek bar and a strip of picture. */
+export const SHEET_PLAYER_MIN = 150;
+/** And the least the timeline or the list under it keeps. */
+export const SHEET_MIN = 150;
+export const SHEET_KEY = "reolink_stamina.sheet_share";
+export const DRAWER_KEY = "reolink_stamina.drawer_width";
+
+/** The player's share of an upright screen `height` tall, in percent, for a wanted height. */
+export function sheetShare(wanted, height, least = SHEET_PLAYER_MIN) {
+  if (!(height > 0)) return 50;
+  const most = Math.max(least, height - SHEET_MIN);
+  return (Math.min(Math.max(wanted, least), most) / height) * 100;
+}
+
+/** And the least a list beside the player does, which is a row's time and what set it off. */
+export const DRAWER_LIST_MIN = 270;
+/** On a tablet or a small laptop, which has the room, enough for a row to be read at ease. */
+export const DRAWER_LIST_ROOMY = 340;
+
+/** The drawer's width on a screen held sideways, leaving the picture its room. */
+export function drawerWidth(wanted, width, least = TIMELINE_WIDTH) {
+  return Math.round(Math.max(least, Math.min(wanted, width - 400)));
+}
+
 const WIDTH_KEY = "reolink_stamina.player_width";
 
 /** Whether the panel, at this size, can hold the list and the player side by side. */

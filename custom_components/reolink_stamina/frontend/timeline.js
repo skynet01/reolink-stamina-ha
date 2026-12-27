@@ -237,6 +237,16 @@ export function detectionHits(track) {
 }
 
 /**
+ * The first detection a thrown ruler comes to, as an instant, or null when there is none that
+ * way. `hits` are newest first, and `edge` is how far was on screen already in the direction it
+ * is going: those have been seen, so only what lies past it counts. On a short ruler that can be
+ * one the finger has already pushed past the needle, and the ruler then goes back to it.
+ */
+export function nextHit(hits, edge, newer) {
+  return (newer ? hits.findLast(({ time }) => time > edge) : hits.find(({ time }) => time < edge))?.time ?? null;
+}
+
+/**
  * Hits grouped into tags down the ruler. `top` maps an instant to pixels; a hit closer than
  * `spacing` to the first in the tag above joins it, and the tag then leads with its most
  * significant hit, the earliest of those. `first` and `last` are the pixel span the tag's

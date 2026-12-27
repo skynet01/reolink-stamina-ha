@@ -94,6 +94,20 @@ export function primaryTrigger(triggers) {
   return sortTriggers(triggers)[0];
 }
 
+/**
+ * What Home Assistant calls a state of an entity: a door is "Closed", not "off". Empty where it
+ * cannot say, which includes the ranges numeric sensors are counted in.
+ */
+export function stateWords(hass, entityId, state) {
+  const entity = hass?.states?.[entityId];
+  if (!entity || /\d/.test(state)) return "";
+  try {
+    return hass.formatEntityState?.(entity, state) || "";
+  } catch {
+    return "";
+  }
+}
+
 export function formatTime(iso, locale) {
   const date = new Date(iso);
   return date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });

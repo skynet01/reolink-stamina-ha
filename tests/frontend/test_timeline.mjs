@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, placeTags, readZoom,
+  cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, nextHit, placeTags, readZoom,
   cameraLanes, rangeEdges, recordingAt, recordingNear, rulerRow, saveZoom, timeAt, timelineClocks,
   LANE_DOT, LANE_FIT, laneLayout, lanesWidth, selectedCameraCount,
 } from "../../custom_components/reolink_stamina/frontend/timeline.js";
@@ -251,7 +251,7 @@ for (const action of ["scrub", "disconnect"]) {
   const player = Object.assign(Object.create(EventPlayer.prototype), {
     _built: true, _zoom: { reset() {}, detach() {} }, _scrub: { reset() {} },
     _current: {}, _total: {}, _preferredStream: () => "sub", _renderChrome() {},
-    removeEventListener() {}, _exitFullscreen() {}, _overlay: { show() {} },
+    removeEventListener() {}, _exitFullscreen() {}, _overlay: { show() {} }, _poster: {},
     _api: { detections: () => history },
     _source: { reset() {}, destroy() {}, open: ({ seek }) => seeks.push(seek) },
   });
@@ -309,6 +309,37 @@ timeline.update(picker, { ...row, start: "unknown" }, null);
 assert.equal(timeline.row, next);
 assert.ok(Number.isFinite(timeline._center));
 
+// "Jump to now" means the clock on the wall, not the end of the newest recording, and a clip
+// that is playing does not pull the ruler back afterwards.
+{
+  const ruler = Object.assign(Object.create(Timeline.prototype), {
+    _store: { showToday: () => false }, _selected: { id: "a", start: 0, end: 1 }, _first: 0, _last: 1000,
+    _scrub: {}, _layer: { classList: { remove() {} } }, _dismiss() {}, _slide() {},
+  });
+  globalThis.cancelAnimationFrame ??= () => {};
+  const before = Date.now();
+  ruler.act("now");
+  assert.ok(ruler._center >= before - 1 && ruler._center <= Date.now());
+  const stayed = ruler._center;
+  ruler.position("a", 5);
+  assert.equal(ruler._center, stayed);
+  // Another day is on screen: today is asked for first, and nothing moves until it is here.
+  Object.assign(ruler, { _store: { showToday: () => true }, _center: 500 });
+  ruler.act("now");
+  assert.equal(ruler._center, 500);
+  assert.ok(ruler._toNow > Date.now());
+}
+
+// How fast a finger was going as it left: a drag that stopped first is not a throw.
+{
+  const at = (...points) => ({ _drag: { trail: points.map(([y, time]) => ({ y, at: time })) } });
+  const speed = Timeline.prototype._speed;
+  assert.equal(speed.call(at([0, 0], [50, 50]), 55), 1);
+  assert.equal(speed.call(at([50, 0], [0, 50]), 55), -1);
+  assert.equal(speed.call(at([0, 0], [50, 50]), 200), 0);
+  assert.equal(speed.call(at([0, 0]), 5), 0);
+}
+
 // A press or a typed time a moment before one clip ends means the clip that follows.
 {
   const clip = (id, start, end, extra) => ({ start, end, row: { id, ...extra } });
@@ -360,6 +391,15 @@ assert.ok(Number.isFinite(timeline._center));
   assert.equal(extend.extendRange(-1), true);
   assert.deepEqual([extend.endDate, new Date(extend.startDate + "T00:00").getDate()], [today, before.getDate()]);
   assert.deepEqual([extend.buckets.size, extend.selectedEventId, extend.rangePreset], [1, "x", null]);
+  // "Now" from yesterday adds today, and what is playing plays on.
+  extend.endDate = extend.startDate;
+  assert.equal(extend.showToday(), true);
+  assert.deepEqual([extend.endDate, extend.buckets.size, extend.selectedEventId], [today, 1, "x"]);
+  // How old the list is goes by the day that can still change.
+  extend.buckets = new Map([["a", { date: extend.startDate, age: 9000 }], ["b", { date: today, age: 60 }], ["c", { date: today }]]);
+  assert.equal(extend.oldestAge, 60);
+  extend.buckets.delete("b");
+  assert.equal(extend.oldestAge, 9000);
 }
 
 // Switching modes comes back to the same camera and instant.
@@ -452,4 +492,72 @@ assert.ok(Number.isFinite(timeline._center));
   view.played = view._pinned = false;
   view._tagClick({ pointerType: "mouse" }, "k");
   assert.ok(view.played);
+}
+
+// A thrown ruler stops at the first detection that was not on screen when it was thrown.
+{
+  const hits = [900, 500, 480, 300, 100].map((time) => ({ time }));
+  assert.equal(nextHit(hits, 400, false), 300, "older: 500 and 480 were on screen");
+  assert.equal(nextHit(hits, 640, true), 900);
+  assert.equal(nextHit(hits, 20, false), null);
+  assert.equal(nextHit([], 20, true), null);
+  // Thrown against the newest end, where the ruler stops and the finger does not: an event that
+  // was on screen all along is not ahead of it.
+  const ruler = Object.assign(Object.create(Timeline.prototype), {
+    _center: 100, _first: 0, _last: 101, _zoom: 0, _phone: true, _scrub: {}, _track: { clientHeight: 0.001 },
+    _lanes: [{ hits: [{ time: 80 }] }], _drag: { trail: [{ y: 0, at: 0, center: 95 }, { y: 150, at: 50, center: 100 }] },
+    _settle() { this.settled = true; }, _glideTo(time) { this.to = time; },
+  });
+  globalThis.matchMedia = () => ({ matches: true });
+  ruler._fling(3);
+  assert.deepEqual([ruler.to, ruler._center, ruler.settled], [undefined, 100, true]);
+}
+
+// A camera picked by its name is the one the ruler works for, until a clip on another starts.
+{
+  const lane = (key, ...times) => ({ key, hits: times.map((time) => ({ time })), rows: [] });
+  const [a, b] = [lane("a", 60), lane("b", 20)];
+  const ruler = Object.assign(Object.create(Timeline.prototype), {
+    _center: 100, _first: 0, _last: 1000, _zoom: 0, _scrub: {}, _track: { clientHeight: 0.001 },
+    _lanes: [a, b], _current: a, _lane: a, _selected: { id: "x" }, _marked: "x",
+    _draw() {}, _settle() {}, _glideTo(time) { this.to = time; },
+  });
+  const flick = () => {
+    ruler.to = null;
+    Object.assign(ruler, { _center: 100, _drag: { trail: [{ y: 150, at: 0, center: 100 }, { y: 0, at: 50, center: 100 }] } });
+    globalThis.matchMedia = () => ({ matches: false });
+    globalThis.requestAnimationFrame ??= () => 0;
+    ruler._fling(-3);
+    return ruler.to;
+  };
+  assert.equal(ruler._focus, a, "the playing clip's lane to begin with");
+  assert.equal(flick(), 60);
+  ruler._pickLane("b");
+  assert.deepEqual([ruler._focus, ruler._lane, flick()], [b, b, 20]);
+  ruler._pickLane("b");
+  assert.equal(ruler._focus, null, "again puts it out, the playing clip's too");
+  assert.equal(flick(), 60, "then any camera stops it");
+  ruler._pickLane("a");
+  assert.equal(ruler._focus, a);
+  // Not among the cameras shown any more.
+  ruler._pick = "gone";
+  assert.equal(ruler._focus, a);
+}
+
+// On a phone the date control also chooses a day: a new date alone shows it and plays nothing.
+{
+  const asked = [];
+  const view = Object.assign(Object.create(Timeline.prototype), {
+    _phone: true, _selected: row, _current: lanes[0], _lanes: lanes, _first: 0, _last: 1,
+    _gotoDate: { value: "2020-11-02" }, _gotoTime: { value: "10:00:00" }, _gotoWas: ["2020-11-03", "10:00:00"],
+    _toggleGoto() {}, _cancel() {}, _dismiss() {}, _pan() {},
+    _store: { setSingleDay: (day) => asked.push(day) }, dispatchEvent: () => asked.push("goto"),
+  });
+  view._goTo();
+  view._gotoTime.value = "11:00:00";
+  view._goTo();
+  // An empty day has no camera to go to, so there too it is the day that is meant.
+  Object.assign(view, { _selected: null, _current: null, _lanes: [] });
+  view._goTo();
+  assert.deepEqual(asked, ["2020-11-02", "goto", "2020-11-02"]);
 }

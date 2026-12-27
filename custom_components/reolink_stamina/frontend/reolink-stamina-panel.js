@@ -14,6 +14,13 @@ import { shouldIntroduce } from "./whats-new.js";
 import "./views/whats-new.js";
 import { StaminaStore } from "./store.js";
 import {
+  DRAWER_KEY,
+  DRAWER_LIST_MIN,
+  DRAWER_LIST_ROOMY,
+  SHEET_MIN,
+  SHEET_KEY,
+  drawerWidth,
+  sheetShare,
   GUTTER,
   LIST_MIN,
   PLAYER_MIN,
@@ -39,6 +46,10 @@ import "./views/timeline.js";
 import "./views/event-list.js";
 import "./views/relevance-sheet.js";
 import "./views/player.js";
+
+/** A drag on the player faster than this, in pixels per ms, opens or closes the controls by itself. */
+const PULL_FLICK = 0.2;
+const SETTLE_MS = 240;
 
 const STYLES = /* css */ `
 :host {
@@ -166,12 +177,45 @@ reolink-recording-timeline {
   padding-bottom: var(--rv-safe-bottom);
   border-right: none; border-top: 1px solid var(--rv-line);
 }
-/* A playing clip covers the screen, so the sheet has to come up with it. */
-:host([data-timeline][data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline {
-  position: fixed; left: 0; right: 0; bottom: 0; height: 50dvh; z-index: 11;
-  box-shadow: var(--rv-shadow);
+/*
+ * Held upright, a playing clip shares the screen: the video above, and under it the timeline,
+ * or the list while the timeline is closed, so there is always a way on to the next event.
+ * The strip between them is dragged to give either more room.
+ */
+:host([data-layout="overlay"]) .pane-player {
+  top: var(--rv-pull); bottom: calc(100dvh - var(--rv-pull) - var(--rv-player-h));
+  padding-top: max(0px, var(--rv-safe-top) - var(--rv-pull)); padding-bottom: 0;
 }
-:host([data-timeline][data-layout="overlay"]) .pane-player { bottom: 50dvh; padding-bottom: 0; }
+/* Pulled down by --rv-pull it uncovers the header and the toolbar, whose menus then open over it. */
+:host([data-pulled]) reolink-stamina-toolbar { z-index: 14; }
+@media (prefers-reduced-motion: no-preference) {
+  :host([data-settling]) :is(.pane-player, .pane-list, reolink-recording-timeline, .sheet-grip) {
+    transition: top 220ms var(--rv-ease), bottom 220ms var(--rv-ease);
+  }
+}
+:host([data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline,
+:host([data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
+  position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--rv-pull) + var(--rv-player-h)); z-index: 11;
+  height: auto; padding-bottom: 0; border-top: none; background: var(--rv-surface);
+}
+:host([data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
+  padding-bottom: var(--rv-safe-bottom);
+}
+/* The line between the two, and the handle on it. */
+.sheet-grip {
+  position: fixed; left: 0; right: 0; top: calc(var(--rv-pull) + var(--rv-player-h)); height: 1px; z-index: 12;
+  cursor: row-resize; touch-action: none; background: var(--rv-line);
+}
+.sheet-grip[hidden] { display: none; }
+/* A finger's worth to hold, mostly below the line so the seek bar above keeps its own. */
+.sheet-grip::before { content: ""; position: absolute; left: calc(50% - 80px); width: 160px; top: -7px; height: 21px; }
+.sheet-grip::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 40px; height: 5px;
+  transform: translate(-50%, -50%); border-radius: var(--rv-radius-pill);
+  background: color-mix(in srgb, var(--rv-text-dim) 70%, var(--rv-surface));
+  transition: background 140ms var(--rv-ease);
+}
+.sheet-grip:is(:hover, :focus-visible, [dragging])::after { background: var(--rv-accent); }
 /* Held sideways there is no height to share, so the drawer takes the left edge instead. */
 @media (orientation: landscape) {
   :host([data-timeline][data-layout="overlay"]) .split { flex-direction: row; }
@@ -180,19 +224,38 @@ reolink-recording-timeline {
     border-top: none; border-right: 1px solid var(--rv-line);
   }
   :host([data-timeline][data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline {
-    top: 0; right: auto; height: auto; width: calc(var(--rv-drawer) + var(--rv-safe-left));
-    padding-top: var(--rv-safe-top); padding-left: var(--rv-safe-left);
+    top: var(--rv-pull); right: auto; height: auto; width: calc(var(--rv-drawer) + var(--rv-safe-left));
+    padding-top: max(0px, var(--rv-safe-top) - var(--rv-pull)); padding-left: var(--rv-safe-left);
   }
-  :host([data-timeline][data-layout="overlay"]) .pane-player {
-    bottom: 0; left: calc(var(--rv-drawer) + var(--rv-safe-left));
-    padding-left: 0; padding-bottom: var(--rv-safe-bottom);
+  :host([data-layout="overlay"]) .pane-player { bottom: 0; padding-bottom: var(--rv-safe-bottom); }
+  /* The list takes the timeline's place beside the picture while that is closed. */
+  :host([data-layout="overlay"]:not([data-timeline])) .split:has(> .pane-player:not([hidden])) .pane-list {
+    top: var(--rv-pull); right: auto; width: calc(var(--rv-drawer) + var(--rv-safe-left));
+    padding-top: max(0px, var(--rv-safe-top) - var(--rv-pull)); padding-left: var(--rv-safe-left);
+  }
+  .sheet-grip {
+    top: var(--rv-pull); bottom: 0; right: auto; left: calc(var(--rv-drawer) + var(--rv-safe-left)); height: auto; width: 1px;
+    cursor: col-resize;
+  }
+  .sheet-grip::before { left: -7px; width: 21px; top: calc(50% - 70px); height: 140px; }
+  .sheet-grip::after { width: 5px; height: 40px; }
+  :host([data-layout="overlay"]) .pane-player {
+    left: calc(var(--rv-drawer) + var(--rv-safe-left));
+    padding-left: 0;
   }
   /* A phone held sideways is 844 wide and a 16:9 picture under the player's chrome is about
      460 of it, so the drawer can take the rest: wide enough for ten lanes with their icons
      instead of ten rows of dots. */
   :host([data-phone]) { --rv-drawer: clamp(${TIMELINE_WIDTH}px, 38vw, 320px); }
 }
-:host { --rv-drawer: ${TIMELINE_WIDTH}px; }
+:host { --rv-drawer: ${TIMELINE_WIDTH}px; --rv-pull: 0px;
+  --rv-player-h: min(calc(var(--rv-player-share, 50) * 1dvh), calc(100dvh - var(--rv-pull) - ${SHEET_MIN}px)); }
+/* Asked for with the full screen button where the browser has no full screen to give: the
+   player over everything, exactly as it covers the screen before anything shares it. */
+:host([data-fill][data-layout]) .pane-player {
+  position: fixed; inset: 0; z-index: 13;
+  padding: var(--rv-safe-top) var(--rv-safe-right) var(--rv-safe-bottom) var(--rv-safe-left);
+}
 
 /*
  * A phone with the timeline open and nothing playing: the timeline is the view, the whole of
@@ -203,7 +266,7 @@ reolink-recording-timeline {
  */
 :host([data-phone][data-timeline]) .split:not(:has(> .pane-player:not([hidden]))) reolink-recording-timeline {
   position: absolute; inset: 0; z-index: 3; flex: none;
-  border: none; padding: 0 var(--rv-safe-right) var(--rv-safe-bottom) var(--rv-safe-left);
+  border: none; padding: 0 var(--rv-safe-right) 0 var(--rv-safe-left);
 }
 :host([data-phone][data-timeline]) .split:not(:has(> .pane-player:not([hidden]))) .pane-list { visibility: hidden; }
 
@@ -283,6 +346,12 @@ class ReolinkStaminaPanel extends HTMLElement {
     /** A width dragged to in this visit, and the one remembered from earlier visits. */
     this._timelineWidth = null;
     this._timelineSaved = readPlayerWidth(TIMELINE_KEY);
+    /** The player's share of an upright screen in percent, and the drawer's width sideways: what
+        they were dragged to, or null while the picture decides. */
+    this._sheetShare = readPlayerWidth(SHEET_KEY);
+    this._drawerWidth = readPlayerWidth(DRAWER_KEY);
+    /** The width over height of each camera's picture, as it is learned. */
+    this._shapes = new Map();
     /** And the width that is actually applied, which is that one held inside the bounds. */
     this._appliedWidth = 0;
     this._onKeydown = (event) => {
@@ -290,8 +359,10 @@ class ReolinkStaminaPanel extends HTMLElement {
       // While the player fills the screen, Escape is how you come back out of it — the
       // browser handles that, and closing the clip as well would be one press too many.
       if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      if (this.hasAttribute("data-fill")) return this._player._exitFullscreen();
       // A floating timeline is the thing on top, so it goes first. A docked one stays.
       if (this.dataset.timeline === "floating") this._store.toggleTimeline();
+      else if (this._pulled) this._setPulled(false);
       else if (this._store?.selectedEventId) this._closePlayer();
     };
   }
@@ -502,6 +573,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._fold = new ToolbarFold();
     this._collapsed = false;
     this._list.addEventListener("scroll", () => this._onListScroll(), { passive: true });
+    for (const type of ["touchmove", "wheel"]) this._list.addEventListener(type, () => (this._listAt = null), { passive: true });
 
     this._list.addEventListener("event-selected", (event) => {
       this._timeline.reveal();
@@ -533,13 +605,38 @@ class ReolinkStaminaPanel extends HTMLElement {
       if (replay) this._player.replay();
     };
     this._timeline.addEventListener("timeline-seek", seekRecording);
+    this._player.addEventListener("video-shape", ({ detail: { event, shape } }) => {
+      const key = this._store.cameraKey(event.entry_id, event.channel);
+      if (this._shapes.get(key) === shape) return;
+      this._shapes.set(key, shape);
+      this._syncSheet(!this._sheetGrip.hidden);
+    });
+    this._player.addEventListener("fill-screen", ({ detail }) => {
+      this.toggleAttribute("data-fill", detail.filling);
+      // Covered by the picture, so out of reach of the keyboard as well.
+      for (const pane of [this._toolbar, this._list, this._timeline]) pane.inert = detail.filling;
+      this._applyLayout();
+    });
+    this._player.addEventListener("toggle-controls", () => this._setPulled(!this._pulled));
+    this._player.addEventListener("pointerdown", (event) => this._onPullDown(event));
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => this._pulled && !this.hasAttribute("data-pulling") && this._movePull(this._pullRoom))
+        .observe(this._toolbar);
+    }
+    this._player.addEventListener("timeline-open", () => this._store.toggleTimeline());
     this._timeline.addEventListener("timeline-close", () => this._store.toggleTimeline());
     this._timeline.addEventListener("timeline-goto", ({ detail }) => this._store.goTo(detail));
     this._player.addEventListener("playback-position", ({ detail }) => {
       this._position = detail;
       this._timeline.position(detail.id, detail.seconds);
     });
-    this._split = el("div", { class: "split" }, this._timeline, this._timelineGrip, this._list, this._gutter, this._playerPane);
+    // On a phone, between the video and whatever is under it (or beside it, held sideways).
+    this._sheetGrip = el("div", {
+      class: "sheet-grip", role: "separator", tabindex: "0", hidden: true, "aria-label": "Resize the video",
+      onpointerdown: (event) => this._onSheetDown(event),
+      onkeydown: (event) => this._onSheetKey(event),
+    });
+    this._split = el("div", { class: "split" }, this._timeline, this._timelineGrip, this._list, this._gutter, this._playerPane, this._sheetGrip);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
@@ -628,11 +725,217 @@ class ReolinkStaminaPanel extends HTMLElement {
       this._timelineGrip.setAttribute("aria-valuemin", TIMELINE_WIDTH);
       this._timelineGrip.setAttribute("aria-valuemax", dockWidth(TIMELINE_MAX, this._panelWidth));
     }
-    // The player's compact chrome is for when the sheet has taken half its screen.
-    this._player.toggleAttribute("timeline", Boolean(placement) && !this._layoutSplit);
+    const playing = !this._playerPane.hidden;
+    const beside = Boolean(placement) && !this._layoutSplit;
+    // The player's compact chrome is for when it shares the screen with a sheet.
+    this._player.toggleAttribute("overlay", !this._layoutSplit);
+    this._player.toggleAttribute("timeline", beside);
+    this._syncSheet(playing && !this._layoutSplit && !this.hasAttribute("data-fill"));
+    // What the timeline's own bar says on a phone, the toolbar need not say again.
+    this._toolbar.toggleAttribute("phone", this._phone);
+    this._toolbar.toggleAttribute("ruler", this._phone && Boolean(placement));
     // On a phone the timeline is the whole view until something plays.
     this._timeline.phone = Boolean(placement) && this._phone;
     this._timeline.full = Boolean(placement) && this._phone && this._playerPane.hidden;
+  }
+
+  /** The screen as the stylesheet's orientation rules see it. */
+  get _upright() {
+    return matchMedia("(orientation: portrait)").matches;
+  }
+
+  /** Show the strip while the player shares the screen, and put the sizes it was left at on. */
+  _syncSheet(shown) {
+    this._sheetGrip.hidden = !shown;
+    if (!shown) return this._pulled && this._setPulled(false, false);
+    const upright = this._upright;
+    // Until it is dragged, exactly the room the camera's picture needs: no black bars, and the
+    // rest of the screen for what is under it. 16:9 until a camera has shown otherwise.
+    const event = this._store?.selectedEvent;
+    const shape = (event && this._shapes.get(this._store.cameraKey(event.entry_id, event.channel))) || 16 / 9;
+    const chrome = this._player.chromeHeight;
+    const padding = getComputedStyle(this._playerPane);
+    const pad = (side) => parseFloat(padding[`padding${side}`]) || 0;
+    if (upright) {
+      const share = this._sheetShare
+        ? sheetShare((this._sheetShare / 100) * innerHeight, innerHeight)
+        : sheetShare(Math.round((innerWidth - pad("Left") - pad("Right")) / shape + chrome + pad("Top")), innerHeight, chrome + 96);
+      this.style.setProperty("--rv-player-share", share.toFixed(3));
+      this._sheetGrip.setAttribute("aria-valuenow", String(Math.round(share)));
+    } else {
+      // The drawer starts past the notch, which the player's own padding knows nothing of.
+      const safeLeft = parseFloat(getComputedStyle(this).getPropertyValue("--rv-safe-left")) || 0;
+      const picture = (innerHeight - (this._pulled ? this._pullRoom : 0) - chrome - pad("Top") - pad("Bottom")) * shape;
+      const drawer = drawerWidth(this._drawerWidth ?? innerWidth - safeLeft - pad("Right") - picture, innerWidth,
+        this._drawerLeast);
+      this.style.setProperty("--rv-drawer", drawer + "px");
+      this._sheetGrip.setAttribute("aria-valuenow", String(drawer));
+    }
+    // The list has another size now, and the row belongs in the middle of that one. Two frames,
+    // because a new width also gives the rows new heights.
+    const size = this.style.getPropertyValue(upright ? "--rv-player-share" : "--rv-drawer") + upright;
+    if (this._sheetWas !== size) requestAnimationFrame(() => requestAnimationFrame(() => this._centerRow()));
+    this._sheetWas = size;
+    this._sheetGrip.setAttribute("aria-orientation", upright ? "horizontal" : "vertical");
+  }
+
+  /** How far down the player goes to uncover the header and the toolbar: as far as they reach. */
+  get _pullRoom() {
+    return Math.round(this._toolbar.getBoundingClientRect().bottom);
+  }
+
+  _movePull(distance) {
+    this.style.setProperty("--rv-pull", distance + "px");
+  }
+
+  /** Show the panel's own controls above the player, or cover them again. */
+  _setPulled(pulled, smooth = true) {
+    this._pulled = pulled;
+    this.toggleAttribute("data-pulled", pulled);
+    this._player.pulled = pulled;
+    if (pulled) this._unfold();
+    this.toggleAttribute("data-settling", smooth);
+    this._movePull(pulled ? this._pullRoom : 0);
+    clearTimeout(this._settleTimer);
+    this._settleTimer = setTimeout(() => this.removeAttribute("data-settling"), SETTLE_MS);
+    if (smooth) this._syncSheet(!this._sheetGrip.hidden);
+  }
+
+  /** The whole toolbar, though the list under it was being read. */
+  _unfold() {
+    this._collapsed = false;
+    this._toolbar.removeAttribute("collapsed");
+  }
+
+  /** A finger pulling the player down brings the controls it covers with it, and up puts them away. */
+  _onPullDown(event) {
+    this._stopPull?.();
+    if (this._sheetGrip.hidden || event.pointerType === "mouse" || !event.isPrimary) return;
+    if (!this._player.canPull(event.composedPath())) return;
+    const was = Boolean(this._pulled);
+    let from = null;
+    let trail = [event];
+    let at = 0;
+    const move = (moved) => {
+      if (moved.pointerId !== event.pointerId) return;
+      const dx = moved.clientX - event.clientX;
+      const dy = moved.clientY - event.clientY;
+      if (from === null) {
+        if (Math.hypot(dx, dy) < 10) return;
+        // Sideways, or the way there is nothing: not this gesture.
+        if (Math.abs(dy) <= Math.abs(dx) || dy > 0 === was) return stop();
+        from = moved.clientY;
+        this.removeAttribute("data-settling");
+        this.toggleAttribute("data-pulling", true);
+        this._unfold();
+      }
+      trail = [...trail.filter((point) => moved.timeStamp - point.timeStamp < 100), moved];
+      const room = this._pullRoom;
+      at = Math.max(0, Math.min(room, (was ? room : 0) + moved.clientY - from));
+      this._pullFrame ??= requestAnimationFrame(() => {
+        this._pullFrame = null;
+        if (this._stopPull === stop) this._movePull(at);
+      });
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      if (this._stopPull === stop) this._stopPull = null;
+      if (from === null) return;
+      from = null;
+      this.removeAttribute("data-pulling");
+      this._setPulled(this._pulled ?? false);
+    };
+    const up = (end) => {
+      if (end.pointerId !== event.pointerId) return;
+      if (from !== null && end.type === "pointerup") {
+        const [first, last] = [trail[0], trail.at(-1)];
+        const speed = end.timeStamp - last.timeStamp > 60 ? 0
+          : (last.clientY - first.clientY) / Math.max(1, last.timeStamp - first.timeStamp);
+        const share = at / Math.max(1, this._pullRoom);
+        this._pulled = Math.abs(speed) > PULL_FLICK ? speed > 0 : share > (was ? 0.7 : 0.3);
+      }
+      stop();
+    };
+    this._stopPull = stop;
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+  }
+
+  /** Give the player `size` pixels upright, or the drawer that many sideways; `null` fits the picture. */
+  _setSheet(size, { remember = true } = {}) {
+    if (this._upright) {
+      this._sheetShare = size === null ? null : sheetShare(size, innerHeight);
+      if (remember) savePlayerWidth(this._sheetShare, SHEET_KEY);
+    } else {
+      this._drawerWidth = size === null ? null : drawerWidth(size, innerWidth, this._drawerLeast);
+      if (remember) savePlayerWidth(this._drawerWidth, DRAWER_KEY);
+    }
+    this._syncSheet(!this._sheetGrip.hidden);
+  }
+
+  /** The least the drawer can be: a list row needs more room than the ruler does. */
+  get _drawerLeast() {
+    if (this._store?.timeline) return undefined;
+    // Roomy only where the player keeps enough for its own row of buttons.
+    return Math.max(DRAWER_LIST_MIN, Math.min(DRAWER_LIST_ROOMY, innerWidth - 480));
+  }
+
+  /** What the strip is resizing now: the player's height upright, the drawer's width sideways. */
+  get _sheetSize() {
+    if (this._upright) return this._playerPane.offsetHeight;
+    const drawer = this._timeline.hidden ? this._list : this._timeline;
+    return drawer.offsetWidth - (parseFloat(getComputedStyle(drawer).paddingLeft) || 0);
+  }
+
+  _onSheetDown(event) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    const grip = this._sheetGrip;
+    const upright = this._upright;
+    const at = (e) => (upright ? e.clientY : e.clientX);
+    const from = at(event);
+    const size = this._sheetSize;
+    let wanted = size;
+    let frame = null;
+    grip.setPointerCapture(event.pointerId);
+    grip.toggleAttribute("dragging", true);
+    const move = (moved) => {
+      if (moved.pointerId !== event.pointerId) return;
+      wanted = size + at(moved) - from;
+      frame ??= requestAnimationFrame(() => {
+        frame = null;
+        if (this._upright === upright) this._setSheet(wanted, { remember: false });
+      });
+    };
+    const done = (end) => {
+      if (end.pointerId !== event.pointerId) return;
+      for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) grip.removeEventListener(name, done);
+      grip.removeEventListener("pointermove", move);
+      grip.removeAttribute("dragging");
+      cancelAnimationFrame(frame);
+      // Turned over mid-drag: the distance was measured along the other side.
+      if (this._upright !== upright) return this._syncSheet(!grip.hidden);
+      if (Math.abs(wanted - size) > 2) return this._setSheet(wanted);
+      // Two taps on the strip go back to fitting the picture. Counted here because the press
+      // is ours, so a touch screen sends no double-click for it.
+      const again = end.timeStamp - (this._sheetTap || -Infinity) < 400;
+      this._sheetTap = again ? 0 : end.timeStamp;
+      this._setSheet(again ? null : (this._upright ? this._sheetShare && size : this._drawerWidth && size));
+    };
+    grip.addEventListener("pointermove", move);
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(name, done);
+  }
+
+  _onSheetKey(event) {
+    const step = event.shiftKey ? 64 : 16;
+    const [less, more] = this._upright ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+    const delta = { [less]: -step, [more]: step }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    this._setSheet(this._sheetSize + delta);
   }
 
   /**
@@ -766,9 +1069,15 @@ class ReolinkStaminaPanel extends HTMLElement {
    * changed, because a scroll reports several times a frame and toggling the attribute is
    * what drives the transition.
    */
+  /** The row just started, in the middle of the list under the video until somebody scrolls it. */
+  _centerRow(smooth = false) {
+    if (this._listAt && this._listAt === this._store?.selectedEventId) this._list.focusEvent(this._listAt, "center", smooth);
+  }
+
   _onListScroll() {
     const collapsed = this._fold.update(this._list.scrollTop);
-    if (this._collapsed === collapsed) return;
+    // Pulled out on purpose, the toolbar stays whole until it is put away.
+    if (this._pulled || this._collapsed === collapsed) return;
     this._collapsed = collapsed;
     this._toolbar.toggleAttribute("collapsed", collapsed);
   }
@@ -826,6 +1135,16 @@ class ReolinkStaminaPanel extends HTMLElement {
     if (!selected) this._pendingSeek = this._rulerAt ? this._pendingSeek : null;
     this._playerPane.hidden = !selected;
     this._applyLayout();
+    // The list has just moved under the video, with less of it showing: put the clip's row in the middle of it.
+    const under = Boolean(selected) && !store.timeline && !this._sheetGrip.hidden;
+    if (!under) this._listAt = null;
+    else if (!this._listUnder || this._listSelected !== selected.id) {
+      this._listAt = selected.id;
+      const smooth = this._listUnder;
+      requestAnimationFrame(() => this._centerRow(smooth));
+    }
+    this._listUnder = under;
+    this._listSelected = selected?.id;
     const parked = this._rulerAt && !selected ? store.events.find((row) => row.id === this._rulerAt) : null;
     this._rulerAt = null;
     const ruler = store.timeline

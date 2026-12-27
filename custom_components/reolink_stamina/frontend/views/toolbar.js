@@ -7,6 +7,7 @@
  */
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
+import { CAMERA_STYLES, renderCameras } from "../cameras.js";
 import { SHARED } from "../theme.js";
 import { RANGE_PRESETS } from "../store.js";
 import {
@@ -171,43 +172,6 @@ const STYLES = /* css */ `
  */
 .anchor--cams { position: static; }
 .anchor--cams .pop { top: auto; margin-top: 6px; right: 10px; max-width: min(340px, calc(100% - 20px)); }
-/* Tight enough that both buttons share a line; they wrap where even that does not fit. */
-.pop__foot .btn { white-space: nowrap; padding-inline: 10px; }
-/* Gives up rows on a short screen, so the two buttons under them stay on it. */
-.cams { max-height: clamp(96px, 100dvh - 320px, 320px); }
-.cams__group { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--rv-text-dim); padding: 10px 6px 4px; }
-.cam {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 8px;
-  border-radius: var(--rv-radius-sm);
-  text-align: left;
-  font-size: 0.88rem;
-}
-.cam-row { display: flex; align-items: center; gap: 4px; }
-.cam-row .cam { flex: 1; min-width: 0; }
-/* Always shown rather than on hover, which a phone does not have. */
-.cam__only {
-  flex: 0 0 auto; min-width: 48px; min-height: 34px; padding: 0 8px;
-  border-radius: var(--rv-radius-sm); font-size: 0.78rem; font-weight: 600; color: var(--rv-accent);
-}
-.cam__only:hover:not(:disabled) { background: color-mix(in srgb, var(--rv-accent) 14%, transparent); }
-.cam__only:disabled { opacity: 0.35; }
-.pop__all[aria-disabled="true"] { opacity: 0.45; }
-.cam:hover { background: color-mix(in srgb, var(--rv-accent) 10%, transparent); }
-.check {
-  width: 18px; height: 18px;
-  border-radius: 5px;
-  border: 2px solid color-mix(in srgb, var(--rv-text) 32%, transparent);
-  display: grid; place-items: center; flex: 0 0 auto;
-}
-.check[data-state="on"] { background: var(--rv-accent); border-color: var(--rv-accent); color: var(--rv-text-on-accent); }
-.check[data-state="off"] .icon { display: none; }
-.check .icon { --mdc-icon-size: 13px; width: 13px; height: 13px; }
-.pop__foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rv-line); display: flex;
-  justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 
 /*
  * On a phone the toolbar gives its height back to the list.
@@ -250,6 +214,17 @@ const STYLES = /* css */ `
   .fresh { flex-basis: 36px; }
   .fresh span { display: none; }
 }
+
+/* Chips running off the screen's edge already say there are more of them, so a phone goes without
+   the count and its button. Its ranges are in the date's own popover. With the timeline open its bar has the
+   date and the cameras, so what they are is said once. */
+:host([phone]) :is(.collapse--presets, .hidden-note),
+:host([ruler]) :is(.step, .anchor--date, .anchor--cams) { display: none; }
+@media (max-width: 700px) { :host([ruler]) .line1 > .spacer { display: none; } }
+/* Held sideways too, short enough that the cameras stay on the first row. */
+:host([phone]) :is(.date > .icon:first-child, .anchor--cams > .btn > .icon:first-child, .date__long, .fresh__word) { display: none; }
+:host([phone]) .date__short { display: inline; }
+.pop .presets { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 10px; }
 
 /* The filters scroll sideways like the range presets, instead of wrapping to more rows. */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
@@ -304,7 +279,7 @@ export class StaminaToolbar extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    adoptStyles(this.shadowRoot, SHARED + STYLES);
+    adoptStyles(this.shadowRoot, SHARED + STYLES + CAMERA_STYLES);
     this._built = false;
     this._calOpen = false;
     this._camsOpen = false;
@@ -353,12 +328,12 @@ export class StaminaToolbar extends HTMLElement {
     // --- date navigation
     this._prev = el(
       "button",
-      { class: "icon-btn", title: "Previous", onclick: () => store.shiftDays(-1) },
+      { class: "icon-btn step", title: "Previous", onclick: () => store.shiftDays(-1) },
       icon("mdi:chevron-left")
     );
     this._next = el(
       "button",
-      { class: "icon-btn", title: "Next", onclick: () => store.shiftDays(1) },
+      { class: "icon-btn step", title: "Next", onclick: () => store.shiftDays(1) },
       icon("mdi:chevron-right")
     );
     this._dateLabel = el("span", { class: "date__long" });
@@ -381,21 +356,10 @@ export class StaminaToolbar extends HTMLElement {
     );
 
     this._calPop = el("div", { class: "pop", hidden: true });
-    const dateAnchor = el("div", { class: "anchor" }, this._dateBtn, this._calPop);
+    const dateAnchor = el("div", { class: "anchor anchor--date" }, this._dateBtn, this._calPop);
 
     // --- presets
-    this._presets = el(
-      "div",
-      { class: "presets" },
-      ...RANGE_PRESETS.map((preset) =>
-        el("button", {
-          class: "preset",
-          text: preset.label,
-          dataset: { preset: preset.id },
-          onclick: () => store.setRangePreset(preset.id),
-        })
-      )
-    );
+    this._presets = this._rangePresets();
     const presetsWrap = el(
       "div",
       { class: "collapse collapse--presets" },
@@ -450,7 +414,10 @@ export class StaminaToolbar extends HTMLElement {
     this._timeline = el("button", {
       class: "preset",
       text: "Timeline",
-      onclick: () => store.toggleTimeline(),
+      onclick: () => {
+        this._closePopovers();
+        store.toggleTimeline();
+      },
     });
     this._recordings = el("button", {
       class: "preset",
@@ -505,6 +472,25 @@ export class StaminaToolbar extends HTMLElement {
 
     this.shadowRoot.append(el("div", { class: "bar" }, line1, this._filterRow));
     this._built = true;
+  }
+
+  _rangePresets(picked = () => {}) {
+    return el(
+      "div",
+      { class: "presets" },
+      ...RANGE_PRESETS.map((preset) =>
+        el("button", {
+          class: "preset",
+          text: preset.label,
+          dataset: { preset: preset.id },
+          "aria-pressed": String(preset.id === this._store.rangePreset),
+          onclick: () => {
+            this._store.setRangePreset(preset.id);
+            picked();
+          },
+        })
+      )
+    );
   }
 
   _update() {
@@ -642,7 +628,7 @@ export class StaminaToolbar extends HTMLElement {
     // Unchanged, so leave the days alone: one may be mid-press.
     const state = JSON.stringify([
       year, month, isoDate(today), store.searchWindowDays, store.startDate, store.isSingleDay,
-      sameMonthAsData, [...withRecordings], this._locale,
+      sameMonthAsData, [...withRecordings], this._locale, store.rangePreset, this.hasAttribute("phone"),
     ]);
     if (state === this._calState) return;
     this._calState = state;
@@ -679,6 +665,7 @@ export class StaminaToolbar extends HTMLElement {
 
     const monthLabel = first.toLocaleDateString(this._locale, { month: "long", year: "numeric" });
     this._calPop.replaceChildren(
+      ...(this.hasAttribute("phone") ? [this._rangePresets(() => this._closePopovers())] : []),
       el(
         "div",
         { class: "cal__head" },
@@ -726,98 +713,13 @@ export class StaminaToolbar extends HTMLElement {
   // ----------------------------------------------------------------- cameras
 
   _renderCameras() {
-    const store = this._store;
-    const content = el("div", { class: "cams scroll" });
-    // Every patch from the recorder redraws this list, so hold on to the reader's place.
-    const scrolled = this._camsPop.querySelector(".cams")?.scrollTop || 0;
-    const focused = this.shadowRoot.activeElement?.dataset.key;
-
-    for (const device of store.usableDevices) {
-      content.append(el("div", { class: "cams__group", text: device.name }));
-      for (const camera of device.cameras) {
-        const selected = store.isCameraSelected(device.entry_id, camera.channel);
-        const key = this._store.cameraKey(device.entry_id, camera.channel);
-        const only = `Show only ${camera.name} on ${device.name}`;
-        content.append(
-          el(
-            "div",
-            { class: "cam-row" },
-            el(
-              "button",
-              {
-                class: "cam",
-                role: "checkbox",
-                "aria-checked": String(selected),
-                dataset: { key },
-                disabled: !camera.can_playback,
-                onclick: () => {
-                  store.toggleCamera(device.entry_id, camera.channel);
-                  this.render();
-                },
-              },
-              el(
-                "span",
-                { class: "check", dataset: { state: selected ? "on" : "off" } },
-                icon("mdi:check")
-              ),
-              el("span", { class: "truncate", text: camera.name })
-            ),
-            el("button", {
-              class: "cam__only",
-              text: "Only",
-              title: only,
-              "aria-label": only,
-              dataset: { key: `only:${key}` },
-              disabled: !camera.can_playback,
-              onclick: () => {
-                store.selectOnlyCamera(device.entry_id, camera.channel);
-                this.render();
-              },
-            })
-          )
-        );
-      }
-    }
-
-    this._camsPop.replaceChildren(
-      content,
-      el(
-        "div",
-        { class: "pop__foot" },
-        el(
-          "button",
-          {
-            class: "btn btn--quiet pop__all",
-            // Not `disabled`, which would drop the focus of whoever just pressed it.
-            "aria-disabled": String(store.allCamerasSelected),
-            dataset: { key: "all" },
-            onclick: () => {
-              if (store.allCamerasSelected) return;
-              store.selectAllCameras();
-              this.render();
-            },
-          },
-          icon("mdi:check-all"),
-          "All cameras"
-        ),
-        el(
-          "button",
-          {
-            class: "btn btn--quiet",
-            onclick: () => {
-              this._closePopovers();
-              store.reopenSetup();
-            },
-          },
-          icon("mdi:tune-variant"),
-          "Change devices"
-        )
-      )
-    );
-    content.scrollTop = scrolled;
-    if (focused) {
-      [...this._camsPop.querySelectorAll("[data-key]")].find((node) => node.dataset.key === focused)?.focus();
-    }
+    renderCameras(this, {
+      changed: () => this.render(),
+      setup: () => {
+        this._closePopovers();
+        this._store.reopenSetup();
+      },
+    });
   }
 }
 

@@ -1,6 +1,8 @@
 import { adoptStyles, el, icon } from "../dom.js";
+import { CAMERA_STYLES, renderCameras } from "../cameras.js";
 import { SHARED } from "../theme.js";
 import { triggerMeta } from "../format.js";
+import { RANGE_PRESETS } from "../store.js";
 import { TIMELINE_WIDTH } from "../split.js";
 import {
   LANE_DOT,
@@ -9,7 +11,7 @@ import {
   hitSeek,
   laneLayout,
   lanesWidth,
-  layoutTags,
+  layoutTags, nextHit,
   rangeEdges,
   readZoom,
   recordingAt,
@@ -34,13 +36,12 @@ const CH = 6.6;
 /** The 10px monospace of the clock labels and the needle beside the lanes. */
 const LABEL_FONT = "10px ui-monospace,monospace";
 
-/** The camera names stood on end above the lanes. */
+/** The camera names lying along the lanes. */
 const NAME_FONT = "600 11px system-ui,sans-serif";
-/** The tallest the band of names gets; longer names end in an ellipsis. */
-const NAMES_MAX = 84;
-/** On a phone's full-screen timeline: a point larger, and the room to show more of each. */
+/** On a phone, a point larger. */
 const NAME_FONT_PHONE = "600 12px system-ui,sans-serif";
-const NAMES_MAX_PHONE = 112;
+/** The shortest ruler that still has room for names along its lanes. */
+const NAMES_MIN_TRACK = 90;
 /** A lane at least this wide sets its camera's name across, ending in an ellipsis if it must. */
 const NAME_FLAT = 64;
 /** The least a fingertip should have to aim at, in either direction (Apple's 44pt). */
@@ -53,6 +54,16 @@ const BOUNDARY = 5000;
 const PRESS_SLOP = 5;
 /** Between a marker and the list that opens beside it. */
 const POP_GAP = 6;
+/** A finger leaving the ruler faster than this, in pixels per ms, has thrown it. */
+const FLING_MIN = 0.3;
+/** How long a thrown ruler takes to lose most of its speed, in ms: about what a phone's lists do. */
+const FLING_TAU = 420;
+/** Wider than this is a sheet across a tablet, whose lanes spread over it like a phone's do. */
+const WIDE = 640;
+/** A screen lower than this is a phone held sideways. */
+const SHORT = 500;
+/** How long the ruler takes to slide to a detection, at the least. */
+const GLIDE_MS = 280;
 
 let measure;
 /** How wide `text` is set in `font`, in pixels. */
@@ -81,20 +92,20 @@ const styles = `
   background:var(--rv-surface); container-type:inline-size; }
 :host([hidden]) { display:none; }
 :host { --selection:color-mix(in srgb,#9561ff 74%,var(--rv-text)); }
-/* Which lane is which: each camera's name on end above its lane, outside the moving ruler. */
-.names { position:relative; flex:none; overflow:hidden; border-bottom:1px solid var(--rv-line); }
+/* Which lane is which: each camera's name in a pill lying along the top of its lane, as long
+   as the name is. Pressing it selects that camera. */
+.names { position:absolute; inset:0; z-index:2; pointer-events:none; }
 .names[hidden] { display:none; }
-.name { position:absolute; top:0; bottom:0; box-sizing:border-box; display:flex; flex-direction:column;
-  align-items:center; justify-content:flex-end; gap:3px; padding:4px 0 3px;
-  color:var(--rv-text-dim); font:${NAME_FONT}; cursor:default; }
+.name { position:absolute; top:6px; margin:0; pointer-events:auto; cursor:pointer; transform:translateX(-50%); box-sizing:border-box; display:flex; align-items:stretch;
+  max-height:62%; padding:8px 0; border-radius:var(--rv-radius-pill); justify-content:center;
+  color:var(--rv-text); font:${NAME_FONT}; box-shadow:0 1px 4px rgba(0,0,0,.28);
+  border:1px solid color-mix(in srgb,var(--rv-text) 34%,transparent);
+  background:color-mix(in srgb,var(--rv-text) 16%,var(--rv-surface)); transition:opacity 140ms ease; }
 .name span { writing-mode:vertical-rl; transform:rotate(180deg); white-space:nowrap; overflow:hidden;
-  text-overflow:ellipsis; max-height:100%; min-height:0; line-height:1; }
-.name::after { content:""; flex:none; width:var(--thickness); height:4px; border-radius:2px;
-  background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
-.name.hovered { color:var(--rv-text); background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
-.name.hovered::after { background:var(--camera-color, var(--rv-accent)); }
-.name.selected { color:var(--selection); background:color-mix(in srgb,var(--selection) 16%,transparent); }
-.name.selected::after { background:var(--selection); }
+  text-overflow:ellipsis; text-align:center; min-height:0; line-height:1; }
+.name.hovered { border-color:var(--rv-accent); }
+.name.selected { color:#fff; border-color:transparent; background:color-mix(in srgb,var(--selection) 88%,#000); }
+.name:focus-visible { outline:2px solid var(--rv-accent); outline-offset:1px; }
 .names.has-hover .name:not(.hovered,.selected) { opacity:.45; }
 header { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
   padding:2px 2px 0 ${GUTTER}px; border-bottom:1px solid var(--rv-line); }
@@ -111,6 +122,12 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   border:1px solid var(--rv-line); border-radius:var(--rv-radius-sm); color-scheme:light dark; }
 .goto input:focus-visible { outline:2px solid var(--rv-accent); outline-offset:1px; }
 .goto .btn { padding:5px 12px; font-size:12px; }
+.presets { display:none; }
+:host([phone]) .presets { display:flex; flex:1 0 100%; min-width:0; max-width:100%; gap:4px; overflow-x:auto; scrollbar-width:none; padding-bottom:4px; }
+.presets button { flex:1 0 auto; min-height:40px; padding:0 10px; border-radius:var(--rv-radius-pill);
+  font-size:13px; font-weight:500; color:var(--rv-text-dim); white-space:nowrap; }
+.presets button[aria-pressed="true"] { background:color-mix(in srgb,var(--rv-accent) 16%,transparent);
+  color:color-mix(in srgb,var(--rv-accent) 85%,var(--rv-text)); }
 .goto .note { flex-basis:100%; font-size:11px; color:var(--rv-text-dim); }
 .goto .note:empty { display:none; }
 .scale { font:11px ui-monospace,monospace; color:var(--rv-text-dim); min-width:4ch; text-align:center; }
@@ -157,8 +174,8 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
   transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
 .rail.hovered { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
-.rail.hovered::before { background:var(--camera-color, var(--rv-accent)); }
-.rail.hovered .segment:not(.active) { background:var(--camera-color, var(--rv-accent)); }
+.rail.hovered::before { background:var(--rv-accent); }
+.rail.hovered .segment:not(.active) { background:var(--rv-accent); }
 .ruler.has-hover .rail:not(.hovered,.selected) { opacity:.45; }
 .ruler.moving { pointer-events:none; will-change:transform; }
 .preview-dots { position:absolute; top:-2px; left:-2px; width:4px; height:4px;
@@ -227,9 +244,45 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 @media (pointer: coarse) { .hit { min-height:34px; } }
 /* Phone. Touch-sized controls, and the readout that follows a finger dragging the ruler. */
 :host([phone]) header .icon-btn { width:${TOUCH}px; height:${TOUCH}px; --mdc-icon-size:22px; }
-:host([phone]) footer button { min-height:${TOUCH}px; padding:0 10px; font-size:13px; }
+/* On a phone everything around the ruler is one line of icons, and the ruler runs off the
+   bottom of the screen. */
+.bar { display:none; }
+:host([phone]) footer, :host([phone]) header > :not(.bar,.goto) { display:none; }
+:host([phone]) header { display:flex; flex-wrap:wrap; padding:0; }
+:host([phone]) .bar { display:flex; align-items:center; flex:1 0 100%; min-width:0; padding:0 4px; }
+:host([phone]) .goto { padding:4px 10px 10px; order:0; flex:1 1 100%; min-width:0; }
+.bar button { display:inline-flex; align-items:center; justify-content:center; flex:none; gap:3px; min-width:40px;
+  height:${TOUCH}px; padding:0 8px; font-size:13px; font-weight:600; color:var(--rv-text-dim); white-space:nowrap; }
+.bar button[hidden] { display:none; }
+.bar .icon { --mdc-icon-size:21px; width:21px; height:21px; }
+.bar .arrow { --mdc-icon-size:16px; width:16px; height:16px; margin-left:-2px; opacity:.7; }
+.bar .which { min-width:0; flex:0 1 auto; }
+.bar .which span { overflow:hidden; text-overflow:ellipsis; }
+.bar [aria-expanded="true"] .arrow { transform:rotate(180deg); }
+/* Which cameras are shown, over the ruler under the button. A press beside it puts it away. */
+.shade { position:absolute; inset:${TOUCH}px 0 0; z-index:6; display:flex; align-items:flex-start;
+  padding:4px 8px calc(8px + var(--rv-safe-bottom, 0px)); background:rgba(0,0,0,.28); }
+.shade[hidden] { display:none; }
+/* Held sideways the ruler has room for one camera of the list, so it takes the screen's height. */
+.shade[popover] { position:fixed; inset:0; z-index:auto; width:100%; height:100%; max-width:none; max-height:none; margin:0; border:0; box-sizing:border-box;
+  color:inherit; padding:8px 8px 8px max(8px, var(--rv-safe-left, 0px)); }
+.shade > div { flex:0 1 360px; min-width:0; max-height:100%; box-sizing:border-box; display:flex; flex-direction:column; padding:8px;
+  background:var(--rv-surface); border:1px solid var(--rv-line); border-radius:var(--rv-radius); box-shadow:var(--rv-shadow-lifted); }
+.shade .cams { min-height:0; max-height:none; overscroll-behavior:contain; }
+.shade .pop__foot { flex:none; }
+.shade .cam { min-height:${TOUCH}px; }
+.bar .when { color:var(--rv-text); }
+.bar .now { color:var(--rv-accent); }
+/* Beside a picture held sideways there may be no more than a couple of hundred pixels. */
+@container (max-width: 259px) {
+  .bar .arrow, .cam__only { display:none; }
+  .bar button { padding:0 3px; min-width:32px; }
+}
+.bar .when { flex:0 1 auto; min-width:0; }
+.bar .when span { overflow:hidden; }
+.goto .zooms { display:flex; align-items:center; margin-left:auto; }
 :host([phone]) .name { font:${NAME_FONT_PHONE}; }
-.names.flat .name { justify-content:flex-end; }
+.names.flat .name { max-height:none; padding:4px 9px; }
 .names.flat .name span { writing-mode:horizontal-tb; transform:none; max-width:100%; max-height:none; }
 .scrub { position:absolute; top:8px; left:50%; z-index:4; transform:translateX(-50%); max-width:calc(100% - 16px);
   box-sizing:border-box; padding:6px 12px; border-radius:var(--rv-radius-pill); pointer-events:none;
@@ -237,16 +290,6 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
   overflow:hidden; text-overflow:ellipsis; box-shadow:var(--rv-shadow); }
 .scrub[hidden] { display:none; }
 .scrub time { font:600 14px ui-monospace,monospace; }
-/* A phone held sideways has about 220px under the toolbar, so the footer's buttons join the
-   header's row and the ruler keeps the rest. */
-@media (orientation: landscape) {
-  :host([full]:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto;
-    grid-template-rows:auto auto minmax(0,1fr); }
-  :host([full]) header { grid-area:1 / 1; }
-  :host([full]) footer { grid-area:1 / 2; border-top:none; border-bottom:1px solid var(--rv-line); gap:4px; }
-  :host([full]) .names { grid-area:2 / 1 / 3 / 3; }
-  :host([full]) .track { grid-area:3 / 1 / 4 / 3; }
-}
 /* The full-screen timeline's popover: a sheet across the ruler, at whichever end the tapped
    marker is not, so the marker stays in view and tapping it again still plays. */
 .pop.sheet { left:6px; right:6px; max-width:none; padding:6px; border-radius:14px; font-size:14px; }
@@ -273,7 +316,7 @@ class RecordingTimeline extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    adoptStyles(this.shadowRoot, SHARED + styles);
+    adoptStyles(this.shadowRoot, SHARED + CAMERA_STYLES + styles);
     this._zoom = readZoom();
     this._rows = [];
     this._lanes = [];
@@ -285,14 +328,7 @@ class RecordingTimeline extends HTMLElement {
     this._in = zoom(-1, "Zoom in", "mdi:magnify-plus-outline");
     this._out = zoom(1, "Zoom out", "mdi:magnify-minus-outline");
     this._layer = el("div", { class: "ruler" });
-    this._names = el("div", {
-      class: "names", hidden: true, "aria-hidden": "true",
-      onpointerover: (e) => {
-        const key = e.target.closest?.(".name")?.dataset.key;
-        this._highlight(this._lanes.find((lane) => lane.key === key)?.rail || null);
-      },
-      onpointerleave: () => this._highlight(null),
-    });
+    this._names = el("div", { class: "names", hidden: true, role: "group", "aria-label": "Select a camera" });
     this._nameKey = "";
     this._nameNodes = new Map();
     this._stamp = el("span");
@@ -323,7 +359,7 @@ class RecordingTimeline extends HTMLElement {
       onpointerup: (e) => this._up(e),
       onpointercancel: (e) => this._cancelPointer(e),
       onkeydown: (e) => this._key(e),
-    }, this._layer, (this._needle = el("div", { class: "needle" }, this._stamp)), this._notch, this._tip, this._scrub,
+    }, this._layer, this._names, (this._needle = el("div", { class: "needle" }, this._stamp)), this._notch, this._tip, this._scrub,
       (this._before = this._moreDay(-1)), (this._after = this._moreDay(1)), this._pop);
     this._track.addEventListener("wheel", (e) => {
       // The popover scrolls its own list; the ruler stays where it is.
@@ -358,21 +394,56 @@ class RecordingTimeline extends HTMLElement {
       onclick: () => this._toggleGoto(this._goto.hidden),
     }, icon("mdi:calendar-clock"));
     this._scaleLabel = el("span", { class: "scale" });
+    const tool = (name, label, onclick, ...children) => el("button", { type: "button", class: name, title: label, "aria-label": label, onclick }, ...children);
+    this._which = tool("which", "Choose cameras", () => this._toggleCameras(this._shade.hidden), icon("mdi:cctv"),
+      (this._camCount = el("span")), icon("mdi:chevron-down", "arrow"));
+    this._which.setAttribute("aria-expanded", "false");
+    this._camsPop = el("div", { role: "group", "aria-label": "Cameras shown" });
+    this._shade = el("div", {
+      class: "shade", hidden: true,
+      onclick: (e) => e.target === this._shade && this._toggleCameras(false),
+      onkeydown: (e) => {
+        if (e.key !== "Escape") return;
+        e.stopPropagation();
+        this._toggleCameras(false);
+        this._which.focus();
+      },
+    }, this._camsPop);
+    this._when = tool("when", "Choose days or go to a time", () => this._toggleGoto(this._goto.hidden), (this._whenDay = el("span")),
+      icon("mdi:chevron-down", "arrow"));
+    this._back = tool("back", "Back to the playing clip", () => this.act("playing"), icon("mdi:crosshairs-gps"));
+    this._jump = tool("now", "Jump to now", () => this.act("now"), "Now");
+    const shut = () => {
+      this._toggleCameras(false);
+      this.dispatchEvent(new CustomEvent("timeline-close"));
+    };
+    this._bar = el("div", { class: "bar" }, this._which, this._when, el("span", { class: "spacer" }),
+      this._back, this._jump,
+      tool("close", "Close timeline", shut, icon("mdi:close")));
+    // The phone's one date control: a range to show, or a moment to go to.
+    this._presets = el("div", { class: "presets", role: "group", "aria-label": "Days shown" },
+      ...RANGE_PRESETS.map(({ id, label }) => el("button", {
+        type: "button", text: label, dataset: { preset: id },
+        onclick: () => {
+          this._toggleGoto(false);
+          this._store?.setRangePreset(id);
+        },
+      })));
+    this._goto.prepend(this._presets);
     const close = el("button", {
       class: "icon-btn close", title: "Close timeline", "aria-label": "Close timeline",
       onclick: () => this.dispatchEvent(new CustomEvent("timeline-close")),
     }, icon("mdi:close"));
     this._now = el("button", { text: "Now playing", onclick: () => this._follow() });
-    this._latest = el("button", { text: "Latest", onclick: () => this._select(this._rows[0].row, 0) });
-    // A phone's way back to the top after scrolling into last week: look, without playing.
-    this._jump = el("button", { text: "Jump to now", hidden: true, onclick: () => this._jumpNow() });
+    this._latest = el("button", { text: "Latest", onclick: () => this.act("latest") });
     this.shadowRoot.append(
-      el("header", {}, this._camera, close,
-        el("div", { class: "tools" }, this._day, this._gotoButton, this._out, this._scaleLabel, this._in),
+      el("header", {}, this._bar, this._camera, close,
+        (this._tools = el("div", { class: "tools" }, this._day, this._gotoButton,
+          (this._zooms = el("span", { class: "zooms" }, this._out, this._scaleLabel, this._in)))),
         this._goto),
-      this._names,
       this._track,
-      el("footer", {}, this._now, this._jump, this._latest),
+      el("footer", {}, this._now, this._latest),
+      this._shade,
     );
     this._resize = new ResizeObserver(() => {
       this._draw();
@@ -474,6 +545,10 @@ class RecordingTimeline extends HTMLElement {
     this._useLocale(locale);
     this._store = store;
     this._edges = store?.startDate && store.cameras.length ? rangeEdges(store) : null;
+    if (this._shade && !this._shade.hidden) this._listCameras();
+    for (const button of this._presets?.children ?? []) {
+      button.setAttribute("aria-pressed", String(button.dataset.preset === store?.rangePreset));
+    }
     if (!row) {
       this._setTip(true);
       this._cancel();
@@ -498,6 +573,9 @@ class RecordingTimeline extends HTMLElement {
       this._track.inert = !this._edges?.before && !this._edges?.after;
       this._placeEdges();
       this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
+      // A phone's bar says the day and has the same two buttons.
+      this._whenDay.textContent = store?.startDate ? this._clocks.date.format(this._edges?.start ?? new Date(store.startDate + "T00:00")) : "";
+      this._back.hidden = true;
       return;
     }
     // Grouping, sorting and merging every row per camera is the costly part of an update;
@@ -529,15 +607,33 @@ class RecordingTimeline extends HTMLElement {
     this._needle.hidden = false;
     // As far back as the first day goes, so its edge, and the way past it, can be reached.
     this._first = Math.min(this._edges?.start ?? Infinity, ...this._lanes.map((lane) => lane.rows.at(-1)?.start ?? Infinity));
-    this._last = Math.max(...this._lanes.map((lane) => lane.blocks.reduce((end, b) => Math.max(end, b.end), -Infinity)));
+    this._last = Math.max(this._edges?.end ?? -Infinity,
+      ...this._lanes.map((lane) => lane.blocks.reduce((end, b) => Math.max(end, b.end), -Infinity)));
     this._lane = this._lanes.find((lane) => lane.key === this._lane?.key) || this._current;
+    // A clip started on another camera takes the highlight with it. The next file of the one
+    // playing starts by itself, and leaves it.
+    if (playingId && playingId !== this._playingId && playingId !== this._rolled && this._pick !== key) this._pick = undefined;
     const seek = pending?.id === row.id ? pending.seek : null;
+    let slide = false;
     if (this._selected?.id !== row.id || seek != null) {
       this._cancel();
       this._lane = this._current;
-      this._center = this._playing = Date.parse(row.start) + (seek ?? 0) * 1000;
+      this._playing = Date.parse(row.start) + (seek ?? 0) * 1000;
+      // On a phone the clip just started slides to the middle, so it can be followed there.
+      slide = this._phone && playingId === row.id && Math.abs(this._playing - this._center) < 2 * this._track.clientHeight * this._scale
+        && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!slide) this._center = this._playing;
     }
     this._selected = row;
+    // The next file began while the user was looking elsewhere: play it, and stay there.
+    if (this._looking?.id === row.id) {
+      this._center = this._looking.center;
+      this._browsing = true;
+      this._looking = null;
+      slide = false;
+    }
+    // "Jump to now" from another day waits here for today.
+    if (this._toNow > Date.now() && !store.canShiftForward) this._centerNow();
     this._playingId = playingId;
     if (playingId) this._recent = playingId;
     // Highlighted lane and recording: the one playing, or on a phone, the one just closed.
@@ -545,6 +641,7 @@ class RecordingTimeline extends HTMLElement {
     this._now.disabled = playingId !== row.id;
     this._latest.disabled = !this._rows.length;
     this._draw();
+    if (slide && !this._browsing) this._glideTo(this._playing, GLIDE_MS, () => this._follow());
   }
 
   /**
@@ -555,7 +652,10 @@ class RecordingTimeline extends HTMLElement {
     if (this._phone === phone) return;
     this._phone = phone;
     this.toggleAttribute("phone", phone);
-    this._jump.hidden = !phone;
+    if (!phone) this._toggleCameras(false);
+    // Pinching is how a phone zooms; the buttons are kept with the other ways to get somewhere.
+    if (phone) this._gotoNote.before(this._zooms);
+    else this._tools.append(this._zooms);
   }
 
   /** On a phone with nothing playing: the timeline is the whole view, lanes as wide as it is. */
@@ -566,6 +666,35 @@ class RecordingTimeline extends HTMLElement {
     this._closePop();
   }
 
+  /** The ways around the timeline, wherever their buttons are drawn. */
+  act(action) {
+    if (action === "now") this._jumpNow();
+    else if (!this._selected) return;
+    else if (action === "playing") this._follow();
+    else if (action === "latest") {
+      const newest = (this._chosen || this._current).rows[0];
+      if (newest) this._select(newest.row, 0);
+    }
+  }
+
+  /** The camera picked by its name, or undefined when none was or it is not shown any more. */
+  get _chosen() {
+    return this._pick ? this._lanes.find((lane) => lane.key === this._pick) : undefined;
+  }
+
+  /** The highlighted lane: the one picked, or else the playing clip's, unless that was put out. */
+  get _focus() {
+    if (this._pick === "") return null;
+    return this._chosen ?? (this._marked && this._marked === this._selected?.id ? this._current : null);
+  }
+
+  /** Select a camera by its name, or none when it is the selected one already. */
+  _pickLane(key) {
+    this._pick = this._focus?.key === key ? "" : key;
+    this._lane = this._chosen || this._current;
+    this._draw();
+  }
+
   /** The instant under the needle, or NaN while nothing is drawn. */
   get centerTime() {
     return this._selected ? this._center : NaN;
@@ -573,7 +702,7 @@ class RecordingTimeline extends HTMLElement {
 
   /** The camera of the lane last pressed or playing, as `{entry_id, channel}`. */
   laneAt() {
-    const row = (this._lane || this._current)?.rows[0]?.row;
+    const row = (this._chosen || this._lane || this._current)?.rows[0]?.row;
     return row ? { entry_id: row.entry_id, channel: row.channel } : null;
   }
 
@@ -588,14 +717,20 @@ class RecordingTimeline extends HTMLElement {
     const start = Date.parse(this._selected.start);
     const end = Date.parse(this._selected.end);
     this._playing = start + Math.floor(seconds) * 1000;
-    if (!this._browsing && this._selected.all_recordings && this._playing >= end) {
+    const ended = this._selected.all_recordings && this._playing >= end;
+    const busy = Boolean(this._drag || this._moving);
+    if (ended && busy) this._ended = { id, seconds };
+    else if (!busy) this._ended = null;
+    if (!this._drag && !this._moving && this._selected.all_recordings && this._playing >= end) {
       const next = recordingAt(this._rows, end);
       if (next && next.start > start) {
+        if (this._browsing) this._looking = { id: next.row.id, center: this._center };
+        this._rolled = next.row.id;
         this._select(next.row, Math.floor((end - next.start) / 1000));
         return;
       }
     }
-    if (!this._browsing && this._center !== this._playing) this._follow();
+    if (!this._browsing && this._glide == null && this._center !== this._playing) this._follow();
   }
 
   get _scale() { return ZOOM_MINUTES[this._zoom] * MINUTE / 120; }
@@ -606,12 +741,23 @@ class RecordingTimeline extends HTMLElement {
     this._draw();
   }
 
+  /**
+   * A file that ended while the ruler was moving had to wait: the player has stopped and will
+   * say nothing more, so its last word is heard again.
+   */
+  _catchUp() {
+    const ended = this._ended;
+    this._ended = null;
+    if (ended && ended.id === this._playingId) this.position(ended.id, ended.seconds);
+  }
+
   _cancel() {
     clearTimeout(this._timer);
     this._scrub.hidden = true;
     this._endMotion();
     cancelAnimationFrame(this._frame);
-    this._frame = null;
+    cancelAnimationFrame(this._glide);
+    this._frame = this._glide = null;
     this._drag = null;
     this._browsing = false;
   }
@@ -649,6 +795,9 @@ class RecordingTimeline extends HTMLElement {
 
   _down(e) {
     this._pointer = e.pointerType;
+    this._toNow = 0;
+    // A touch on a ruler still gliding catches it, and means nothing else.
+    const caught = this._glide != null;
     if (e.target.closest(".tag, .pop")) this._hold();
     if (this._phone && e.pointerType === "touch" && !e.target.closest(".pop")) {
       // The first finger of a gesture starts the count again, whatever an earlier one lost.
@@ -661,14 +810,16 @@ class RecordingTimeline extends HTMLElement {
     if (!this._selected) return;
     // A phone's lanes are mostly markers, so a finger that lands on one and moves is still
     // scrubbing. Left uncaptured until it moves, so a tap stays the marker's own click.
-    const onTag = this._phone && e.pointerType === "touch" && Boolean(e.target.closest(".tag"));
-    if (e.button !== 0 || !e.isPrimary || (!onTag && e.target.closest("button, .pop"))) return;
+    // The same goes for a name, which lies over the lane it names.
+    const onTag = !caught && Boolean(e.target.closest(".name") ||
+      (this._phone && e.pointerType === "touch" && e.target.closest(".tag")));
+    if (e.button !== 0 || !e.isPrimary || (!onTag && !caught && e.target.closest("button, .pop"))) return;
     this._cancel();
     this._browsing = true;
     const x = e.clientX - this._track.getBoundingClientRect().left;
     this._lane = this._lanes.find((lane) => Math.abs(lane.x - x) <= this._pitch / 2) || this._current;
     if (!onTag) this._track.setPointerCapture(e.pointerId);
-    this._drag = { id: e.pointerId, y: e.clientY, center: this._center, tag: onTag };
+    this._drag = { id: e.pointerId, y: e.clientY, center: this._center, tag: onTag, caught, trail: [{ y: e.clientY, at: e.timeStamp, center: this._center }] };
   }
 
   _move(e) {
@@ -679,10 +830,15 @@ class RecordingTimeline extends HTMLElement {
     if (this._pinch) return this._pinchMove(e);
     if (this._drag?.id !== e.pointerId) return;
     const dy = e.clientY - this._drag.y;
+    const trail = this._drag.trail;
+    trail.push({ y: e.clientY, at: e.timeStamp, center: this._clamp(this._drag.center + dy * this._scale) });
+    while (trail.length > 2 && e.timeStamp - trail[0].at > 100) trail.shift();
     if (!this._drag.moved && Math.abs(dy) < 4) return;
     if (!this._drag.moved) {
       if (this._drag.tag) this._track.setPointerCapture(e.pointerId);
       this._startMotion();
+      // With a camera selected the whole ruler scrubs that one, wherever the finger is.
+      if (this._chosen) this._lane = this._chosen;
       // Dragging is scrubbing: say which camera and what time the finger will land on.
       if (this._phone) {
         this._scrubName.textContent = this._lanes.length > 1 ? this._lane.name + " · " : "";
@@ -721,10 +877,17 @@ class RecordingTimeline extends HTMLElement {
     }
     if (this._drag?.id !== e.pointerId) return;
     this._scrub.hidden = true;
+    if (!this._drag.moved && this._drag.caught) {
+      this._drag = null;
+      this._settle();
+      return;
+    }
+    const speed = this._drag.moved && e.pointerType === "touch" ? this._speed(e.timeStamp) : 0;
+    if (Math.abs(speed) >= FLING_MIN) return this._fling(speed);
     if (!this._drag.moved && this._drag.tag) {
       // A tap on a marker: its click opens or plays it.
       this._drag = null;
-      this._browsing = false;
+      this._stay();
       return;
     }
     if (!this._drag.moved && Math.abs(e.clientY - this._drag.y) < 4) {
@@ -733,7 +896,7 @@ class RecordingTimeline extends HTMLElement {
       const near = this._phone && this._nearestTag(e.clientX, e.clientY);
       if (near) {
         this._drag = null;
-        this._browsing = false;
+        this._stay();
         this._showPop(near, true);
         return;
       }
@@ -750,6 +913,89 @@ class RecordingTimeline extends HTMLElement {
     }
     this._drag = null;
     this._commit();
+  }
+
+  /** How fast the finger was moving as it left, in pixels per ms; nothing if it had stopped. */
+  _speed(now) {
+    const trail = this._drag.trail;
+    const first = trail[0];
+    const last = trail.at(-1);
+    if (!first || last.at - first.at <= 0 || now - last.at > 60) return 0;
+    return Math.max(-6, Math.min(6, (last.y - first.y) / (last.at - first.at)));
+  }
+
+  /**
+   * Let a thrown ruler run on and slow down. A throw is for getting somewhere else on the
+   * ruler, so unlike letting go of a drag it plays nothing where it stops.
+   *
+   * It stops early at the first detection that was not on screen when it was thrown, or none
+   * would be seen going past: of the highlighted camera, or of any when none is highlighted.
+   */
+  _fling(speed) {
+    // Where the ruler was, not where the finger says: at either end it stops and a finger does not.
+    const seen = this._drag.trail[0].center;
+    this._drag = null;
+    this._browsing = true;
+    this._scrub.hidden = !this._phone;
+    const edge = seen + Math.sign(speed) * (this._track.clientHeight / 2) * this._scale;
+    const focus = this._focus;
+    const lanes = focus ? [focus] : this._lanes;
+    const stops = lanes.map((lane) => nextHit(lane.hits, edge, speed > 0)).filter((time) => time !== null);
+    const stop = stops.length ? (speed > 0 ? Math.min(...stops) : Math.max(...stops)) : null;
+    const reach = speed * FLING_TAU * this._scale;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const near = stop !== null && Math.abs(stop - this._center) <= Math.abs(reach);
+      this._center = this._clamp(near ? stop : this._center + reach);
+      return this._settle();
+    }
+    if (stop !== null && Math.abs(stop - this._center) <= Math.abs(reach)) {
+      // Slowing down sooner rather than halting: it leaves the finger at the same speed.
+      return this._glideTo(stop, Math.max(GLIDE_MS, 3 * (stop - this._center) / (speed * this._scale)), () => this._settle());
+    }
+    let last = performance.now();
+    const step = (now) => {
+      const ms = Math.max(0, Math.min(64, now - last));
+      last = now;
+      const kept = Math.exp(-ms / FLING_TAU);
+      const from = this._center;
+      this._center = this._clamp(from + speed * FLING_TAU * (1 - kept) * this._scale);
+      speed *= kept;
+      if (ms && (this._center === from || Math.abs(speed) < 0.02)) return this._settle();
+      this._slide();
+      this._glide = requestAnimationFrame(step);
+    };
+    this._glide = requestAnimationFrame(step);
+  }
+
+  /** Slide to `time` in `ms`, fast at first and easing in, then call `done`. */
+  _glideTo(time, ms, done) {
+    const from = this._center;
+    let began;
+    const step = (now) => {
+      began ??= now;
+      const left = Math.max(0, 1 - (now - began) / ms) ** 3;
+      this._center = this._clamp(time + (from - time) * left);
+      if (!left) return done();
+      this._slide();
+      this._glide = requestAnimationFrame(step);
+    };
+    this._glide = requestAnimationFrame(step);
+  }
+
+  /**
+   * After a tap that moved nothing: a ruler scrolled away from the playing clip stays where it
+   * is, or the marker just tapped would be gone from under its popup a second later.
+   */
+  _stay() {
+    this._browsing = Math.abs(this._center - this._playing) >= 2000;
+  }
+
+  /** Stay here until the user moves on or goes back to the playing clip. */
+  _settle() {
+    this._cancel();
+    this._browsing = true;
+    this._slide();
+    this._catchUp();
   }
 
   _cancelPointer(e) {
@@ -772,6 +1018,7 @@ class RecordingTimeline extends HTMLElement {
     this._cancel();
     this._scrub.hidden = true;
     if (center != null) this._center = center;
+    this._stay();
     this._held = this._stale = false;
     this._dismiss();
     const [a, b] = [...this._touches.values()];
@@ -823,13 +1070,18 @@ class RecordingTimeline extends HTMLElement {
     this._goto.hidden = !open;
     this._gotoButton.setAttribute("aria-expanded", String(open));
     this._gotoNote.textContent = "";
-    if (!open) return this._quietly(() => this._gotoButton.focus());
+    if (open) this._toggleCameras(false);
+    this._when.setAttribute("aria-expanded", String(open));
+    if (!open) return this._quietly(() => (this._phone ? this._when : this._gotoButton).focus());
     const at = new Date(Number.isFinite(this._center) ? this._center : Date.now());
     const pad = (n) => String(n).padStart(2, "0");
     this._gotoDate.value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
     this._gotoTime.value = `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+    this._gotoWas = [this._gotoDate.value, this._gotoTime.value];
     const today = new Date();
     this._gotoDate.max = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    // A phone would open its keyboard or time wheel over the ruler before being asked to.
+    if (this._phone) return;
     this._gotoTime.focus();
     this._gotoTime.select?.();
   }
@@ -848,7 +1100,12 @@ class RecordingTimeline extends HTMLElement {
       return;
     }
     this._toggleGoto(false);
-    const lane = this._lane || this._current;
+    // On a phone this is also where a day is chosen: only the date changed, so show that day.
+    const [wasDate, wasTime] = this._gotoWas || [];
+    if (this._phone && (!this._selected || (this._gotoDate.value !== wasDate && this._gotoTime.value === wasTime))) {
+      return this._store?.setSingleDay(this._gotoDate.value);
+    }
+    const lane = this._chosen || this._lane || this._current;
     const camera = lane ?? this._selected;
     if (!camera) return;
     if (lane && time >= this._first && time < this._last) {
@@ -868,11 +1125,47 @@ class RecordingTimeline extends HTMLElement {
     }));
   }
 
+  /** Put the needle on the present, loading today first if it is not one of the chosen days. */
   _jumpNow() {
     this._cancel();
     this._dismiss();
-    this._lane = this._current;
-    this._pan(this._last - this._track.clientHeight * 0.3 * this._scale);
+    if (this._store?.showToday()) this._toNow = Date.now() + 15_000;
+    else if (this._selected) this._centerNow();
+  }
+
+  _centerNow() {
+    this._toNow = 0;
+    this._lane = this._chosen || this._current;
+    // The ruler was last told the time at the latest update, which may be a while ago.
+    this._last = Math.max(this._last, Date.now());
+    // Held here as if scrolled to, or the playing clip would pull the ruler back to itself.
+    this._browsing = true;
+    this._pan(Date.now());
+  }
+
+  _toggleCameras(open) {
+    const shade = this._shade;
+    if (shade.hidden === !open) return;
+    shade.hidden = !open;
+    if (open && window.innerHeight < SHORT && shade.showPopover) {
+      shade.setAttribute("popover", "manual");
+      shade.showPopover();
+    } else if (!open && shade.hasAttribute("popover")) {
+      if (shade.matches(":popover-open")) shade.hidePopover();
+      shade.removeAttribute("popover");
+    }
+    this._which.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    this._dismiss();
+    if (!this._goto.hidden) this._toggleGoto(false);
+    this._listCameras();
+  }
+
+  _listCameras() {
+    renderCameras(this, { changed: () => this._listCameras(), setup: () => {
+      this._toggleCameras(false);
+      this._store.reopenSetup();
+    } });
   }
 
   _key(e) {
@@ -910,7 +1203,12 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _browse(time) {
+    // A ruler still gliding would run on past this and play wherever it happened to be.
+    cancelAnimationFrame(this._glide);
+    this._glide = null;
+    this._scrub.hidden = true;
     this._browsing = true;
+    if (this._chosen) this._lane = this._chosen;
     this._center = this._clamp(time);
     this._queueSlide();
     clearTimeout(this._timer);
@@ -922,11 +1220,15 @@ class RecordingTimeline extends HTMLElement {
     const hit = recordingNear(this._lane.rows, this._center, slack);
     // Leave the ruler in a gap until the user moves it or returns to playback.
     if (hit) this._select(hit.row, hit.seek);
-    else this._slide();
+    else {
+      this._slide();
+      this._catchUp();
+    }
   }
 
   _select(row, seek) {
     this._cancel();
+    this._ended = null;
     // Ignore the previous stream's last position until the panel applies this seek.
     if (seek != null || row.id !== this._selected?.id) this._selected = null;
     this.dispatchEvent(new CustomEvent("timeline-seek", { detail: { row, seek } }));
@@ -1035,10 +1337,12 @@ class RecordingTimeline extends HTMLElement {
       }, 500);
       return;
     }
-    const rail = this._tags.get(key)?.tag.rail || e.target.closest(".rail");
-    const box = rail && !key ? this._track.getBoundingClientRect() : null;
+    const name = e.target.closest(".name")?.dataset.key;
+    const rail = this._tags.get(key)?.tag.rail || e.target.closest(".rail") ||
+      (name && this._lanes.find((lane) => lane.key === name)?.rail);
+    const box = rail && !key && !name ? this._track.getBoundingClientRect() : null;
     this._highlight(rail);
-    this._setTip(!rail || Boolean(key));
+    this._setTip(!rail || Boolean(key || name));
     if (box) {
       if (this._tipName.textContent !== rail.dataset.name) this._tipName.textContent = rail.dataset.name;
       const y = e.clientY - box.top;
@@ -1215,7 +1519,7 @@ class RecordingTimeline extends HTMLElement {
       const room = low ? tag.top - 12 : height - tag.top - CHIP - 12;
       Object.assign(pop.style, {
         maxHeight: Math.max(TOUCH * 2, Math.min(Math.round(height * 0.55), room)) + "px",
-        top: low ? "6px" : "auto", bottom: low ? "auto" : "6px",
+        top: low ? "6px" : "auto", bottom: low ? "auto" : "calc(6px + var(--rv-safe-bottom, 0px))",
         left: "", right: "", width: "",
       });
       return;
@@ -1288,7 +1592,8 @@ class RecordingTimeline extends HTMLElement {
     const height = this._track.clientHeight;
     if (!height) return;
     this._highlight(null);
-    this._buffer = Math.ceil(height / 2);
+    // Drawn past both ends, and well past on a short ruler, so a drag rarely has to stop to draw.
+    this._buffer = Math.ceil(Math.max(height / 2, 240));
     this._origin = this._center;
     this._layer.style.transform = "";
     const top = this._center + (height / 2 + this._buffer) * this._scale;
@@ -1318,7 +1623,7 @@ class RecordingTimeline extends HTMLElement {
     const multi = count > 1;
     this._layer.classList.toggle("multi", multi);
     const strips = this._labelStrips;
-    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock], this._full ? Infinity : undefined) : null;
+    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock], this._full || width > WIDE ? Infinity : undefined) : null;
     const left = multi ? lanes.start : BAR;
     this._pitch = multi ? lanes.pitch : BAR_WIDTH;
     const thickness = multi ? lanes.thickness : BAR_WIDTH;
@@ -1333,14 +1638,15 @@ class RecordingTimeline extends HTMLElement {
           top: y(end) + this._buffer + trim + "px", height: Math.max(2, size - 2 * trim) + "px" } }));
     };
     const tags = [];
+    const focus = this._focus;
     for (const [i, lane] of this._lanes.entries()) {
       lane.rail = el("div", { class: "rail", dataset: { name: lane.name, key: lane.key },
         style: { top: -this._buffer + "px", left: left + i * this._pitch + "px", width: this._pitch + "px" } });
       nodes.push(lane.rail);
       lane.x = left + (i + 0.5) * this._pitch;
       for (const { start, end } of lane.blocks) bar(lane, start, end, "segment");
+      if (lane === focus) lane.rail.classList.add("selected");
       if (lane === this._current && this._marked === this._selected.id) {
-        lane.rail.classList.add("selected");
         bar(lane, Date.parse(this._selected.start), Date.parse(this._selected.end), "segment active");
       }
       const groups = layoutTags(lane.hits, (t) => y(t) + this._buffer, {
@@ -1390,9 +1696,9 @@ class RecordingTimeline extends HTMLElement {
   }
 
   /**
-   * The band of names above the lanes. Rebuilt only when the lanes themselves change (which
-   * cameras, their order, their pitch), never for a redraw of the ruler, so scrolling and
-   * playback leave it alone; only the selected lane is restated.
+   * The names along the lanes. Rebuilt only when the lanes themselves change (which cameras,
+   * their order, their pitch), never for a redraw of the ruler, so scrolling and playback
+   * leave them alone; only the selected lane is restated.
    */
   _placeNames(layout) {
     const key = layout ? `${layout.start}|${layout.pitch}|${Boolean(this._phone)}|${Boolean(this._full)}|` + this._lanes.map((lane) => lane.key + "=" + lane.name).join("|") : "";
@@ -1400,23 +1706,15 @@ class RecordingTimeline extends HTMLElement {
       this._nameKey = key;
       this._buildNames(layout);
     }
-    if (layout) this._sizeNames();
-    const selected = this._marked === this._selected?.id ? this._current?.key : null;
-    for (const [lane, node] of this._nameNodes) node.classList.toggle("selected", lane === selected);
-  }
-
-  /**
-   * Give the names at most a third of the column's height, and none when that is too short to
-   * read: a phone held sideways has little enough ruler as it is. Judged on the band and the
-   * track together, which showing or hiding the band does not change, so it settles at once.
-   */
-  _sizeNames() {
-    const band = this._names;
-    const total = this._track.clientHeight + (band.hidden ? 0 : band.offsetHeight);
-    const fit = this._names.classList.contains("flat") ? this._namesWant : Math.min(this._namesWant, Math.floor(total / 3));
-    const hide = fit < 20 || (fit < 32 && !this._names.classList.contains("flat"));
-    if (band.hidden !== hide) band.hidden = hide;
-    if (!hide && band.style.height !== fit + "px") band.style.height = fit + "px";
+    const shown = this._store?.cameras.length ?? 0;
+    this._camCount.textContent = layout ? String(this._lanes.length) : shown === 1 ? this._lanes[0]?.name || "1" : String(shown);
+    // Where the ruler is too short to spare the room, there are none.
+    if (layout) this._names.hidden = this._track.clientHeight < NAMES_MIN_TRACK;
+    const selected = this._selected ? this._focus?.key : null;
+    for (const [lane, node] of this._nameNodes) {
+      node.classList.toggle("selected", lane === selected);
+      node.setAttribute("aria-pressed", String(lane === selected));
+    }
   }
 
   _buildNames(layout) {
@@ -1424,18 +1722,18 @@ class RecordingTimeline extends HTMLElement {
     this._nameNodes = new Map();
     this._names.hidden = !layout;
     if (!layout) return this._names.replaceChildren();
-    this._names.style.setProperty("--thickness", layout.thickness + "px");
     const font = this._phone ? NAME_FONT_PHONE : NAME_FONT;
     const longest = Math.max(...this._lanes.map((lane) => textWidth(lane.name, font)));
     // Lanes wide enough for every name set across read far better than names on end, and
     // the full-screen timeline on a phone often has them: three cameras, or ten held sideways.
     const flat = Boolean(this._full) && (longest <= layout.pitch - 6 || layout.pitch >= NAME_FLAT);
     this._names.classList.toggle("flat", flat);
-    this._namesWant = flat ? 26 : Math.round(Math.max(36, Math.min(this._phone ? NAMES_MAX_PHONE : NAMES_MAX, longest + 18)));
     this._names.replaceChildren(...this._lanes.map((lane, i) => {
-      const node = el("div", {
-        class: "name", title: lane.name, dataset: { key: lane.key },
-        style: { left: layout.start + i * layout.pitch + "px", width: layout.pitch + "px" },
+      const node = el("button", {
+        type: "button", class: "name", title: lane.name, dataset: { key: lane.key },
+        onclick: () => this._pickLane(lane.key),
+        style: { left: layout.start + (i + 0.5) * layout.pitch + "px",
+          ...(flat ? { maxWidth: layout.pitch - 4 + "px" } : { width: Math.max(14, Math.min(24, layout.pitch - 3)) + "px" }) },
       }, el("span", { text: lane.name }));
       this._nameNodes.set(lane.key, node);
       return node;
@@ -1493,7 +1791,9 @@ class RecordingTimeline extends HTMLElement {
     this._stamp.textContent = stamp;
     this._stamp.toggleAttribute("data-gap", gap);
     if (!this._scrub.hidden) this._scrubTime.textContent = gap ? stamp + " · Gap" : stamp;
-    this._day.textContent = this._clocks.date.format(this._center);
+    this._day.textContent = this._whenDay.textContent = this._clocks.date.format(this._center);
+    // Only there once the ruler has left the playing clip.
+    this._back.hidden = !this._playingId || Math.abs(this._center - this._playing) < 2000;
     this._track.setAttribute("aria-valuemin", this._first);
     this._track.setAttribute("aria-valuemax", this._last);
     this._track.setAttribute("aria-valuenow", Math.min(this._center, this._last));

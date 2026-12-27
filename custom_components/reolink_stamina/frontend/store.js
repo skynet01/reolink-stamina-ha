@@ -297,11 +297,16 @@ export class StaminaStore extends EventTarget {
     if (delta < 0 ? !this.canShiftBack : !this.canShiftForward) return false;
     if (delta < 0) this.startDate = isoDate(addDays(parseIsoDate(this.startDate), -1));
     else this.endDate = isoDate(addDays(parseIsoDate(this.endDate), 1));
+    this._keepRange();
+    return true;
+  }
+
+  /** The range grew: ask for the new days, and leave the ones on screen alone. */
+  _keepRange() {
     this.rangePreset = null;
     this._persist();
     this._emit({ events: false });
     this._scheduleResubscribe();
-    return true;
   }
 
   /** Step the range by whole days, keeping its length. */
@@ -317,6 +322,21 @@ export class StaminaStore extends EventTarget {
     this.endDate = isoDate(end);
     this.rangePreset = null;
     this._afterRangeChange();
+    return true;
+  }
+
+  /**
+   * Take the range up to today, keeping the days already chosen and whatever is playing in
+   * them. From more than a week back that is too much to load, so it is today alone.
+   */
+  showToday() {
+    if (!this.canShiftForward) return false;
+    const today = new Date();
+    if (parseIsoDate(this.endDate) < addDays(today, -7)) this.setSingleDay(isoDate(today));
+    else {
+      this.endDate = isoDate(today);
+      this._keepRange();
+    }
     return true;
   }
 
@@ -861,14 +881,18 @@ export class StaminaStore extends EventTarget {
     return false;
   }
 
-  /** Age of the oldest data on screen, in seconds. */
+  /**
+   * Age in seconds of the oldest data on screen that can still change.
+   *
+   * A day that is over gains nothing, so with today on screen its age says nothing either: it
+   * made a list searched a minute ago read as hours old.
+   */
   get oldestAge() {
-    let oldest = null;
-    for (const bucket of this.buckets.values()) {
-      if (bucket.age === null || bucket.age === undefined) continue;
-      if (oldest === null || bucket.age > oldest) oldest = bucket.age;
-    }
-    return oldest;
+    const today = isoDate(new Date());
+    const known = [...this.buckets.values()].filter((bucket) => (bucket.age ?? null) !== null);
+    const open = known.filter((bucket) => bucket.date >= today);
+    const ages = (open.length ? open : known).map((bucket) => bucket.age);
+    return ages.length ? Math.max(...ages) : null;
   }
 
   /** Distinct search errors currently affecting the view. */

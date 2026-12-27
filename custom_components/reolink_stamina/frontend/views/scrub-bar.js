@@ -22,6 +22,10 @@ export const SCRUB_STYLES = /* css */ `
   touch-action: none;
 }
 .track[aria-disabled="true"] { cursor: default; }
+/* The bar is thinner than a fingertip, so touches just above and below it count as on it. */
+@media (pointer: coarse) {
+  .track::before { content: ""; position: absolute; inset: -12px 0 -6px; }
+}
 .track__rail {
   position: absolute;
   left: 0; right: 0;
@@ -126,6 +130,8 @@ export const SCRUB_STYLES = /* css */ `
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+/* Under a finger the tip would be under the finger, so it stands clear of it, and larger. */
+.track__tip.touch { bottom: calc(100% + 30px); padding: 8px 14px; font-size: 1.05rem; border-radius: 12px; }
 .track__tip[hidden] { display: none; }
 .track__tip b { font-weight: 650; }
 .track__tip span { margin-inline-start: 7px; color: var(--rv-text-dim); }
@@ -285,6 +291,7 @@ export class ScrubBar {
     pointerEvent.preventDefault();
     this.element.setPointerCapture(pointerEvent.pointerId);
     this._dragging = true;
+    this._tip.classList.toggle("touch", pointerEvent.pointerType === "touch");
     this._point(pointerEvent.clientX);
 
     const finish = (upEvent) => {

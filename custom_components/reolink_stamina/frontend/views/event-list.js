@@ -125,14 +125,14 @@ const STYLES = /* css */ `
 .chip__count { font-variant-numeric: tabular-nums; opacity: 0.75; }
 
 /*
- * On a phone the chips lose their words and keep their icons.
+ * On a phone, whichever way it is held, the chips lose their words and keep their icons.
  *
  * Four chips of text is most of the row's width, and it is the least of what the row says:
  * the time, the camera and the mark are what somebody scans for. The icon and the tone carry
  * the same identity in a fifth of the space, and the count stays because no icon can say it.
  * The label is still in the accessible name and still in the sheet.
  */
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 520px) {
   .chips .chip { padding: 4px 7px; gap: 4px; }
   .chips .chip__label { display: none; }
 }
@@ -263,14 +263,21 @@ const STYLES = /* css */ `
 /* The headline stacks itself now, at whatever width it runs out of room — so what is left
    here is the phone's own two: tighter padding, and the row's length and size, which is the
    widest thing in a row and the least of what it says. */
-@media (max-width: 620px) {
+@media (max-width: 620px), (max-height: 520px) {
   .list { padding: 6px 10px 32px; }
   .facts__main { display: none; }
   /* On a phone eighty reserved pixels is most of what the row has. The mark keeps its
      colour and its shape, which is what carries the meaning; the word is what goes. */
   .side { grid-template-columns: auto auto; }
 }
+/* The same for a list that is narrow itself, beside the picture on a screen that is not. */
+:host([narrow]) .list { padding: 6px 10px 32px; }
+:host([narrow]) .facts__main { display: none; }
+:host([narrow]) .side { grid-template-columns: auto auto; }
 `;
+
+/** Narrower than this, a row drops its length to keep its time and camera on one line. */
+const NARROW = 420;
 
 /** How far past the viewport rows are kept, each way, in pixels. */
 const OVERSCAN = 900;
@@ -306,6 +313,7 @@ export class EventList extends HTMLElement {
       // A different width rewraps the rows: what was measured no longer holds.
       if (this.clientWidth === this._width) return this._renderWindow(false);
       this._width = this.clientWidth;
+      this.toggleAttribute("narrow", this._width > 0 && this._width < NARROW);
       this._heights.clear();
       this._offsets = null;
       this._renderWindow(true);
@@ -904,8 +912,8 @@ export class EventList extends HTMLElement {
   }
 
   /** Reveal a recording without taking keyboard focus from the control that selected it. */
-  focusEvent(id, block = "nearest") {
-    this._reveal(id, block);
+  focusEvent(id, block = "nearest", smooth = false) {
+    this._reveal(id, block, smooth && !matchMedia("(prefers-reduced-motion: reduce)").matches);
   }
 
   /**
@@ -913,7 +921,7 @@ export class EventList extends HTMLElement {
    * this scrolls near it first, draws that part of the list, and then lets the browser place
    * the real row exactly as `scrollIntoView` always has.
    */
-  _reveal(id, block) {
+  _reveal(id, block, smooth = false) {
     const index = this._index?.get(id);
     if (index === undefined) return null;
     let row = this._rowNode(id);
@@ -924,7 +932,7 @@ export class EventList extends HTMLElement {
       this._renderWindow(true);
       row = this._rowNode(id);
     }
-    row?.scrollIntoView({ block, inline: "nearest" });
+    row?.scrollIntoView({ block, inline: "nearest", behavior: smooth ? "smooth" : "auto" });
     return row;
   }
 

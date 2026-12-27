@@ -16,12 +16,17 @@ import {
   LIST_MIN,
   PLAYER_MIN,
   SPLIT_MIN_WIDTH,
+
+  SHEET_MIN,
+  SHEET_PLAYER_MIN,
   clampPlayerWidth,
   dockWidth,
+  drawerWidth,
   isPhone,
   openingPlayerWidth,
   splitFits,
   sharedWidth,
+  sheetShare,
   timelinePlacement,
   TIMELINE_WIDTH,
   TIMELINE_MAX,
@@ -160,6 +165,22 @@ test("a phone is a phone either way up, and a tablet or desktop is not", () => {
   assert.equal(isPhone(1024, 768), false, "a tablet held sideways splits");
   assert.equal(isPhone(1600, 900), false);
   assert.equal(isPhone(0, 0), false, "nothing measured yet is not a phone");
+});
+
+test("dragging the video on an upright phone leaves both halves usable", () => {
+  for (const height of [568, 844, 932]) {
+    const pixels = (wanted) => (sheetShare(wanted, height) / 100) * height;
+    assert.ok(Math.abs(pixels(height / 2) - height / 2) < 1);
+    assert.ok(Math.abs(pixels(0) - SHEET_PLAYER_MIN) < 1);
+    assert.ok(Math.abs(pixels(9999) - (height - SHEET_MIN)) < 1);
+  }
+  assert.equal(sheetShare(300, 0), 50, "nothing measured yet");
+});
+
+test("the drawer beside the video keeps its lanes and the picture keeps its controls", () => {
+  assert.equal(drawerWidth(10, 844), TIMELINE_WIDTH);
+  assert.equal(drawerWidth(9999, 844), 444);
+  assert.equal(drawerWidth(9999, 568), 168);
 });
 
 process.stdout.write(`\n  ${ran - failures}/${ran} split checks passed\n`);

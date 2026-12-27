@@ -50,12 +50,13 @@ import { SCRUB_STYLES, ScrubBar } from "./scrub-bar.js";
  * the ladder's own timeouts on top.
  */
 const FAILURE_MAX_AGE_MS = 90_000;
+/** How long the buttons stay over the picture once it plays. */
+const IDLE_AFTER_MS = 3000;
 
 const STYLES = /* css */ `
 :host { display: flex; flex-direction: column; height: 100%; background: var(--rv-surface); min-height: 0; }
 
 :host([timeline]) .stage { min-height: 140px; }
-:host([timeline]) .chips { flex-wrap: nowrap; overflow-x: auto; }
 .head {
   display: flex;
   align-items: center;
@@ -177,15 +178,54 @@ video {
   .stage { min-height: 120px; }
   .head { padding: 8px 10px; }
 }
+
+/*
+ * Covering the screen, the player is the picture and its seek bar. The clip's name and the
+ * buttons lie over the picture while they are wanted, which is until a few seconds into
+ * playing and again after a tap, so nothing but the bar takes room from what is below.
+ */
+.to-timeline { display: none; }
+:host([overlay]) { position: relative; }
+:host([overlay]) .stage { min-height: 96px; }
+:host([overlay]) :is(.chips, .head__sub, .preroll-note, .trim-btn__what) { display: none; }
+:host([overlay]) .head, :host([overlay]) .buttons {
+  position: absolute; left: 0; right: 0; z-index: 4; color: #fff; border: none; gap: 2px;
+  transition: opacity 180ms var(--rv-ease), visibility 180ms;
+}
+:host([overlay]) .head { top: 0; padding: 4px 6px 18px 12px; background: linear-gradient(rgba(0,0,0,.62), transparent); }
+/* Pulled down, the player uncovers the panel's own controls: a drag here is that, not a scroll. */
+:host([overlay]) :is(.head, .buttons) { touch-action: none; }
+.pull { display: none; }
+:host([overlay]) .pull { display: block; position: absolute; top: 0; left: calc(50% - 36px); width: 72px; height: 20px; }
+.pull::before {
+  content: ""; position: absolute; left: 18px; top: 5px; width: 36px; height: 4px;
+  border-radius: var(--rv-radius-pill); background: rgba(255,255,255,.6);
+}
+:host([overlay]) .controls { position: relative; padding: 0 12px; gap: 0; }
+:host([overlay]) .buttons {
+  bottom: 100%; flex-wrap: nowrap; padding: 18px 6px 4px; background: linear-gradient(transparent, rgba(0,0,0,.62));
+}
+:host([overlay]) .icon-btn { width: 40px; height: 40px; }
+:host([overlay]) .times { color: #fff; }
+:host([overlay]) .select { color: #fff; background: rgba(0,0,0,.35); border-color: rgba(255,255,255,.3); }
+:host([overlay]) .select option { color: var(--rv-text); background: var(--rv-surface); }
+:host([overlay]) .trim-btn { color: #fff; }
+:host([overlay]) .pop { overflow-y: auto; overscroll-behavior: contain; }
+:host([overlay]:not([timeline])) .to-timeline { display: inline-flex; }
+:host([overlay]) .zoom-pill { top: 50px; }
+/* On the smallest picture the name and the buttons meet in the middle, where this one is. */
+:host([overlay]) .overlay:has(button) { z-index: 5; padding: 6px 24px; pointer-events: none; }
+:host([overlay]) .overlay button { pointer-events: auto; }
+:host([overlay][idle]) :is(.head, .buttons),
+:host([overlay]) .controls:has(.track__tip.touch:not([hidden])) .buttons { opacity: 0; visibility: hidden; }
 `;
 
 /**
  * Element fullscreen, where the browser has it.
  *
  * Absent on an iPhone: iOS gives fullscreen to a `<video>` and its own native controls, and
- * to nothing else — there is no element fullscreen to ask for. So the button is hidden there
- * rather than left to fail quietly, and little is lost: the player already covers the whole
- * screen on a phone, which is most of what fullscreen was for.
+ * to nothing else — there is no element fullscreen to ask for. The panel gives the player
+ * everything it has there instead, which on a phone comes to the same thing.
  *
  * The prefixed names are Safari before 16.4, still current on plenty of Macs.
  */
@@ -271,6 +311,7 @@ export class EventPlayer extends HTMLElement {
     document.removeEventListener("fullscreenchange", this._onFullscreenChange);
     document.removeEventListener("webkitfullscreenchange", this._onFullscreenChange);
     this.removeEventListener("keydown", this._onEscape);
+    clearTimeout(this._idleTimer);
     this._saving?.abort();
     this._zoom?.detach();
     this._exitFullscreen();
@@ -299,6 +340,7 @@ export class EventPlayer extends HTMLElement {
 
     if (!event) {
       this._exitFullscreen();
+      this._saving?.abort();
       this._zoom.reset();
       this._source.destroy();
       this._video.removeAttribute("src");
@@ -309,6 +351,8 @@ export class EventPlayer extends HTMLElement {
     if (!sameEvent) {
       // A zoom belongs to the picture it was made on, not to the player.
       this._zoom.reset();
+      // A download belongs to the clip it was asked for on, and is of no use without it.
+      this._saving?.abort();
       // Only when the clip really changed. This method is called again on every store
       // update — a search patch landing, detection counts arriving — and closing the menu
       // there made it vanish seemingly at random while a clip was playing.
@@ -336,6 +380,33 @@ export class EventPlayer extends HTMLElement {
       this._source.open({ seek, quiet: true });
     }
     this._renderChrome();
+  }
+
+  /** The height of what is not picture while the player covers the screen: the seek bar. */
+  get chromeHeight() {
+    return this._built ? this._controls.offsetHeight : 0;
+  }
+
+  /** Whether the panel's own controls are showing above the player. */
+  set pulled(pulled) {
+    this._pull?.setAttribute("aria-expanded", String(pulled));
+  }
+
+  /** Whether a drag that began on `path` may pull the player down: not off the seek bar or a menu. */
+  canPull(path) {
+    return this._built && !this._zoom.zoomed && !path.some((node) =>
+      node === this._scrub.element || node === this._savePop || node.localName === "select");
+  }
+
+  /** Show the name and the buttons, and put them away again once the clip has played a while. */
+  _wake() {
+    this.removeAttribute("idle");
+    clearTimeout(this._idleTimer);
+    this._idleTimer = setTimeout(() => {
+      if (this._video.paused || this._savePop?.hidden === false || this._saving ||
+          this.shadowRoot.activeElement?.matches("select, :focus-visible")) return;
+      this.setAttribute("idle", "");
+    }, IDLE_AFTER_MS);
   }
 
   /** Whether the open clip ran out or failed, so there is nothing playing to interrupt. */
@@ -546,10 +617,15 @@ export class EventPlayer extends HTMLElement {
       icon("mdi:close")
     );
 
+    this._pull = el("button", { class: "pull", title: "Filters and views", "aria-label": "Filters and views",
+      "aria-expanded": "false", onclick: () => this.dispatchEvent(new CustomEvent("toggle-controls")) });
     const head = el(
       "header",
       { class: "head" },
+      this._pull,
       el("div", { class: "head__body" }, this._title, this._sub, this._chips),
+      el("button", { class: "icon-btn to-timeline", title: "Show the timeline", "aria-label": "Show the timeline",
+        onclick: () => this.dispatchEvent(new CustomEvent("timeline-open")) }, icon("mdi:chart-timeline")),
       this._prev,
       this._next,
       this._close
@@ -558,13 +634,26 @@ export class EventPlayer extends HTMLElement {
     // --- video stage
     this._video = el("video", { playsinline: true, preload: "metadata" });
     this._video.addEventListener("loadedmetadata", () => this._onMetadata());
+    // Fired when the picture's dimensions are first known, and again if a resolution changes them.
+    this._video.addEventListener("resize", () => {
+      const { videoWidth: width, videoHeight: height } = this._video;
+      if (this._event && width && height) {
+        this.dispatchEvent(new CustomEvent("video-shape", { detail: { event: this._event, shape: width / height } }));
+      }
+    });
     // A frame has been decoded, which is the only proof a route actually works — an
     // undecodable codec reaches "loadedmetadata" quite happily and then draws nothing.
     this._video.addEventListener("loadeddata", () => this._onDecoded());
     this._video.addEventListener("timeupdate", () => this._onTime());
     this._video.addEventListener("progress", () => this._onTime());
-    this._video.addEventListener("play", () => this._renderPlayState());
-    this._video.addEventListener("pause", () => this._renderPlayState());
+    this._video.addEventListener("play", () => {
+      this._renderPlayState();
+      this._wake();
+    });
+    this._video.addEventListener("pause", () => {
+      this._renderPlayState();
+      this._wake();
+    });
     this._video.addEventListener("ended", () => {
       this._renderPlayState();
       if (this._store?.timeline && this._event?.all_recordings &&
@@ -575,8 +664,13 @@ export class EventPlayer extends HTMLElement {
     this._video.addEventListener("error", () => this._onError());
     // Mid-clip rebuffering: the recorder paces playback at about real time, so running dry
     // is normal and worth showing rather than freezing on a still frame.
-    this._video.addEventListener("waiting", () => this._overlay.busy());
-    this._video.addEventListener("playing", () => this._overlay.clearBusy());
+    this._video.addEventListener("waiting", () => {
+      this._overlay.busy();
+      this._source.ranDry();
+    });
+    this._video.addEventListener("playing", () => {
+      if (!this._source.filling) this._overlay.clearBusy();
+    });
 
     this._overlay = new Overlay({ onPlay: () => this._togglePlay() });
     this._stage = el("div", { class: "stage" }, this._video, this._overlay.element);
@@ -585,11 +679,22 @@ export class EventPlayer extends HTMLElement {
     this._zoom = new PinchZoom({ container: this._stage, target: this._video });
     this._stage.append(this._zoom.indicator);
     this._zoom.attach();
+    // A tap on the picture brings the buttons back, and the next one puts them away. Not a
+    // press on a button lying over it, and a mouse only has to move.
+    this._stage.addEventListener("click", (event) => {
+      if (event.target.closest?.("button")) return;
+      if (this.hasAttribute("idle") || this._video.paused) this._wake();
+      else this.setAttribute("idle", "");
+    });
+    this.addEventListener("pointermove", (event) => event.pointerType === "mouse" && this._wake());
+    this.addEventListener("keydown", () => this._wake());
 
     this._source = new PlaybackSource({
       video: this._video,
       overlay: this._overlay,
-      onRouteChange: () => this._renderChrome(),
+      onRouteChange: () => {
+        this._renderChrome();
+      },
       onGiveUp: (detail) => this._offerDownloadInstead(detail),
     });
     this._source.api = this._api;
@@ -617,7 +722,6 @@ export class EventPlayer extends HTMLElement {
       {
         class: "icon-btn",
         title: "Full screen",
-        hidden: !FULLSCREEN,
         onclick: () => this._toggleFullscreen(),
       },
       (this._fullIcon = icon("mdi:fullscreen"))
@@ -694,6 +798,7 @@ export class EventPlayer extends HTMLElement {
   async _offerDownloadInstead(detail, lead = null) {
     if (!this._event) return;
     this._failed = true;
+    const attempt = this._source.attempt;
 
     // First, whether there is anything left to play at all.
     //
@@ -710,7 +815,8 @@ export class EventPlayer extends HTMLElement {
     // Ask what the server made of it, and prefer its sentence — "this machine cannot
     // convert this fast enough" is worth saying, and nothing here could have worked it out.
     const diagnosed = lead ? null : await this._recentPlaybackFailure();
-    if (!this._event) return; // navigated away while asking
+    // Closed, on another clip, or trying this one again since: this is about none of those.
+    if (!this._event || this._source.attempt !== attempt) return;
     const other = this._availableStreams(this._event).find((stream) => stream !== this._stream);
     const opening =
       diagnosed?.message ||
@@ -737,6 +843,7 @@ export class EventPlayer extends HTMLElement {
    */
   async _offerNothingIfGone(stream = this._stream) {
     const event = this._event;
+    const attempt = this._source.attempt;
     const file = event?.files?.[stream];
     // Without a name there is nothing to ask about — a resolution the panel never resolved a
     // file for fails for that reason, not this one.
@@ -753,7 +860,8 @@ export class EventPlayer extends HTMLElement {
       filename: file.name,
     });
     if (answer?.status !== "gone") return false;
-    if (this._event?.id !== event.id) return true; // moved on; leave whatever is on screen
+    // Moved on; leave whatever is on screen.
+    if (this._event?.id !== event.id || this._source.attempt !== attempt) return true;
 
     // Whether the rest of that day went with it, which is the difference between one
     // recording overwritten at the edge of the disk and a day that has aged out entirely.
@@ -781,8 +889,9 @@ export class EventPlayer extends HTMLElement {
    * user nothing about why high resolution keeps not working for them.
    */
   async _offerLowerResolution() {
+    const attempt = this._source.attempt;
     const diagnosed = await this._recentPlaybackFailure();
-    if (!this._event) return;
+    if (!this._event || this._source.attempt !== attempt) return;
     const reason =
       diagnosed?.message ||
       "High resolution could not be played here: it is H.265 at full sensor size, which this browser cannot decode and Home Assistant could not convert in time.";
@@ -842,7 +951,7 @@ export class EventPlayer extends HTMLElement {
    * own in the first place. So the element goes fullscreen, header and controls included.
    */
   _toggleFullscreen() {
-    if (!FULLSCREEN) return;
+    if (!FULLSCREEN) return this._fill(!this.hasAttribute("fill"));
     if (FULLSCREEN.current()) {
       this._exitFullscreen();
       return;
@@ -857,12 +966,20 @@ export class EventPlayer extends HTMLElement {
    * fullscreen element the panel has already hidden — which reads as a frozen black screen.
    */
   _exitFullscreen() {
+    if (this.hasAttribute("fill")) this._fill(false);
     if (FULLSCREEN?.current()) FULLSCREEN.exit?.call(document)?.catch?.(() => {});
   }
 
+  /** Have the panel put away whatever shares the screen with the player, or bring it back. */
+  _fill(filling) {
+    this.toggleAttribute("fill", filling);
+    this._syncFullscreenButton();
+    this.dispatchEvent(new CustomEvent("fill-screen", { detail: { filling } }));
+  }
+
   _syncFullscreenButton() {
-    if (!this._built || !FULLSCREEN) return;
-    const active = Boolean(FULLSCREEN.current());
+    if (!this._built) return;
+    const active = FULLSCREEN ? Boolean(FULLSCREEN.current()) : this.hasAttribute("fill");
     if (this._fullIcon.tagName.toLowerCase() === "ha-icon") {
       this._fullIcon.setAttribute("icon", active ? "mdi:fullscreen-exit" : "mdi:fullscreen");
     }
@@ -1039,7 +1156,11 @@ export class EventPlayer extends HTMLElement {
 
   _toggleSaveMenu() {
     this._savePop.hidden = !this._savePop.hidden;
-    if (!this._savePop.hidden) this._renderSaveMenu();
+    if (this._savePop.hidden) return;
+    this._renderSaveMenu();
+    // Over a small picture the menu has only the room above its button.
+    const room = this._saveAnchor.getBoundingClientRect().top - this.getBoundingClientRect().top - 14;
+    this._savePop.style.maxHeight = `${Math.max(120, room)}px`;
   }
 
   _renderSaveMenu() {
@@ -1068,7 +1189,7 @@ export class EventPlayer extends HTMLElement {
     if (!event || this._saving) return;
 
     this._video.pause();
-    this._saving = new AbortController();
+    const saving = (this._saving = new AbortController());
     this._overlay.show("mdi:tray-arrow-down", "Assembling clip… 0%", {
       spinner: true,
       cancel: () => this._saving?.abort(),
@@ -1080,16 +1201,21 @@ export class EventPlayer extends HTMLElement {
         event,
         stream,
         bounds: this._clipBounds(),
-        signal: this._saving.signal,
-        onProgress: (share) => this._overlay.setText(`Assembling clip… ${share}%`),
+        signal: saving.signal,
+        onProgress: (share) => {
+          if (!saving.signal.aborted) this._overlay.setText(`Assembling clip… ${share}%`);
+        },
       });
       if (this._event?.id !== event.id) return; // moved on while it was being written
       saveBlob(blob, clipFileName(event, stream));
       this._overlay.hide();
     } catch (error) {
-      if (error?.name === "AbortError") {
+      const cancelled = () => error?.name === "AbortError" || saving.signal.aborted;
+      const gone = !cancelled() && (await this._offerNothingIfGone(stream));
+      if (gone || this._event?.id !== event.id) return;
+      if (cancelled()) {
         this._overlay.hide();
-      } else if (!(await this._offerNothingIfGone(stream))) {
+      } else {
         // Reached by pressing the download button on a stale row, rather than by playback
         // failing first — the same recording that is not there, so the same answer, and a
         // bare "could not save this clip" would send somebody hunting for a fault in the
@@ -1100,7 +1226,7 @@ export class EventPlayer extends HTMLElement {
         );
       }
     } finally {
-      this._saving = null;
+      if (this._saving === saving) this._saving = null;
     }
   }
 
