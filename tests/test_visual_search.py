@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.setup import async_setup_component
 import pytest
@@ -671,3 +672,58 @@ async def test_search_settings_novelty_is_off_by_default(hass, hass_ws_client, s
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": f"{DOMAIN}/search_settings"})
     assert (await client.receive_json())["result"]["search_novelty"] is False
+
+
+async def test_search_service_can_be_tested_before_saving(
+    hass, hass_ws_client, setup_search, aioclient_mock
+):
+    client = await hass_ws_client(hass)
+    before = dict(setup_search.entry.options)
+
+    async def check(url, token=None):
+        command = {"type": f"{DOMAIN}/search_test", "search_url": url}
+        await client.send_json_auto_id(command | ({"token": token} if token else {}))
+        reply = await client.receive_json()
+        assert TOKEN not in str(reply)
+        return reply["result"]["result"]
+
+    saved, other = OPTIONS["search_url"], "http://192.168.1.20:8099"
+    good = {"cloud_configured": False, "daily_limit": 100}
+    aioclient_mock.post(f"{saved}/status", json=good)
+    assert await check(f"{saved}/") == "ok"
+    # The saved token is used for the saved address only.
+    assert aioclient_mock.mock_calls[-1][3]["Authorization"] == f"Bearer {TOKEN}"
+    calls = len(aioclient_mock.mock_calls)
+    assert await check(other) == "no_token"
+    assert await check("http://example.org:80", "b" * 48) == "bad_address"
+    assert await check("http://local-stamina-search:8099", "b" * 48) == "bad_address"
+    assert await check(other, "short") == "bad_token"
+    assert len(aioclient_mock.mock_calls) == calls
+
+    for reply, expected in (
+        ({"json": good}, "ok"),
+        ({"status": 401}, "wrong_token"),
+        ({"status": 404}, "not_search"),
+        ({"status": 302, "headers": {"Location": saved}}, "not_search"),
+        ({"text": "<html>", "headers": {"Content-Type": "text/html"}}, "not_search"),
+        ({"json": {"hello": 1}}, "not_search"),
+        ({"exc": TimeoutError()}, "unreachable"),
+        ({"exc": ClientError()}, "unreachable"),
+    ):
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(f"{other}/status", **reply)
+        assert await check(other, "b" * 48) == expected, reply
+        assert aioclient_mock.mock_calls[-1][3]["Authorization"] == f"Bearer {'b' * 48}"
+    assert dict(setup_search.entry.options) == before
+
+
+async def test_search_test_needs_an_admin(hass, hass_ws_client, hass_read_only_access_token):
+    assert await async_setup_component(hass, "http", {})
+    entry = MockConfigEntry(domain=DOMAIN, options=OPTIONS)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/search_test", "search_url": OPTIONS["search_url"]}
+    )
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"

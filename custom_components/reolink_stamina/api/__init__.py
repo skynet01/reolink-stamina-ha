@@ -21,6 +21,7 @@ from .relevance import ws_detections, ws_relevance, ws_relevance_profile
 from .visual_search import (
     ws_learned_examples,
     ws_search_settings,
+    ws_search_test,
     ws_visual_search,
     ws_visual_search_warm,
 )
@@ -35,6 +36,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_visual_search,
         ws_visual_search_warm,
         ws_search_settings,
+        ws_search_test,
         ws_learned_examples,
         ws_events,
         ws_calendar,

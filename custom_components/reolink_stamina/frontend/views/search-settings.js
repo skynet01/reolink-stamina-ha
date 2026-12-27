@@ -31,6 +31,17 @@ const guides = {
 const cloudLink = (text, href) => el("a", { text, href, target:"_blank", rel:"noopener noreferrer" });
 const workers = () => cloudLink("Workers AI", USAGE_URL);
 
+/** What the test found, in words that say what to do next. */
+const testResults = {
+  ok: "Connected. The address and token work.",
+  no_token: "Enter the token too. A new address needs its own token.",
+  bad_address: "Use an address like http://192.168.1.20:8099, or HTTPS for a name.",
+  bad_token: "The token needs at least 32 characters and no spaces.",
+  wrong_token: "The service answered, but it did not accept this token.",
+  not_search: "Something answered at this address, but it is not Stamina Search.",
+  unreachable: "No answer. Check the address and port, and that the service is running.",
+};
+
 /** What each option means, shown under it rather than only behind the (i). */
 function cloudHints(limit) {
   const cap = limit === 0 ? "Cloudflare checks are disabled on this host."
@@ -101,7 +112,11 @@ input:not([type=checkbox]) { display:block; width:100%; background:var(--rv-surf
 .guide li { overflow-wrap:anywhere; }
 footer { margin-top:16px; }
 .link { color:var(--rv-accent); text-align:left; }
-[role=alert] { color:var(--error-color); }
+[role=alert], .test [data-ok=false] { color:var(--error-color); }
+.test { display:flex; align-items:center; gap:10px; margin:0 0 12px; min-height:36px; }
+.test .btn { flex:none; }
+.test [data-ok=true] { color:var(--success-color, var(--rv-text)); }
+.test [role=status] { font-size:.85rem; line-height:1.35; }
 `;
 
 class SearchSettings extends HTMLElement {
@@ -128,10 +143,14 @@ class SearchSettings extends HTMLElement {
     this._guide = el("aside", {class:"guide", id:"guide", popover:"manual", role:"tooltip",
       onpointerenter: () => clearTimeout(this._timer), onpointerleave: () => this._soon(),
       onfocusin: () => clearTimeout(this._timer), onfocusout: () => this._soon() });
-    this._url = el("input", {type:"url", required:true, placeholder:"https://search.example.com", autocomplete:"off"});
-    this._token = el("input", {type:"password", autocomplete:"new-password", minlength:32, maxlength:256});
+    const edited = () => this._clearTest();
+    this._url = el("input", {type:"url", oninput:edited, required:true, placeholder:"https://search.example.com", autocomplete:"off"});
+    this._token = el("input", {type:"password", oninput:edited, autocomplete:"new-password", minlength:32, maxlength:256});
     this._fields = el("div", {}, el("label", {}, "Service address", this._url),
-      el("label", {}, "Service token", this._token));
+      el("label", {}, "Service token", this._token),
+      el("div", {class:"test"},
+        this._test = el("button", {type:"button", class:"btn", text:"Test", onclick:()=>this._runTest()}),
+        this._tested = el("span", {role:"status"})));
     this._cloudHints = el("div");
     this._details = el("div", {},
       option("search_external", "Host AI search processing externally"),
@@ -145,7 +164,7 @@ class SearchSettings extends HTMLElement {
     this._error = el("div", {role:"alert"});
     this._save = el("button", {type:"submit", class:"btn btn--primary", text:"Save"});
     this._dialog = el("dialog", {"aria-labelledby":"settings-title",
-      onclose: () => { this._hide(); this._token.value = ""; },
+      onclose: () => { this._hide(); this._clearTest(); this._token.value = ""; },
       onkeydown: (e) => {
         e.stopPropagation();
         if (e.key === "Escape" && this._anchor) { e.preventDefault(); this._hide(); }
@@ -188,6 +207,35 @@ class SearchSettings extends HTMLElement {
     Object.assign(g.style, {left:x+"px",top:y+"px"});
   }
 
+  _clearTest() {
+    this._testing = null;
+    this._test.disabled = false;
+    this._tested.textContent = "";
+  }
+
+  /** Ask Home Assistant to call the service, since it, not this browser, has to reach it. */
+  async _runTest() {
+    this._clearTest();
+    if (!this._url.reportValidity()) return;
+    // An answer about an address edited since, or a closed dialog, is no longer the answer.
+    const run = this._testing = {};
+    this._test.disabled = true;
+    delete this._tested.dataset.ok;
+    this._tested.textContent = "Testing\u2026";
+    let text = "Could not run the test. Try again.", ok = false;
+    try {
+      const { result } = await this._try(this._url.value, this._token.value);
+      ok = result === "ok";
+      text = testResults[result] || text;
+    } catch (err) {
+      if (err?.code === "unknown_command") text = "Restart Home Assistant to finish the update, then test again.";
+    }
+    if (this._testing !== run) return;
+    this._test.disabled = false;
+    this._tested.dataset.ok = ok;
+    this._tested.textContent = text;
+  }
+
   _soon() {
     clearTimeout(this._timer);
     if (!this._pinned) this._timer = setTimeout(()=>this._hide(),180);
@@ -204,6 +252,8 @@ class SearchSettings extends HTMLElement {
   async open(hass, navigate) {
     this._navigate = navigate;
     this._request = (settings) => hass.callWS({type:"reolink_stamina/search_settings", ...(settings ? {settings} : {})});
+    this._try = (search_url, token) => hass.callWS({type:"reolink_stamina/search_test", search_url, token});
+    this._clearTest();
     let values;
     try { values = await this._request(); } catch { navigate(); return; }
     for (const [key,input] of Object.entries(this._inputs)) input.checked = values[key];

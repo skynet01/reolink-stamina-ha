@@ -20,6 +20,7 @@ from ..search_settings import (
     CONF_CLOUD,
     CONF_EXTERNAL,
     CONF_NOVELTY,
+    check_service,
     search_defaults,
     search_options,
 )
@@ -166,6 +167,27 @@ async def ws_search_settings(
     if result[CONF_EXTERNAL]:
         result[CONF_URL] = entry.options.get(CONF_URL, "")
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/search_test",
+        vol.Required(CONF_URL): vol.All(str, vol.Length(max=1024)),
+        # Named "token" because Home Assistant redacts that word in websocket error logs.
+        vol.Optional("token", default=""): vol.All(str, vol.Length(max=256)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_search_test(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Say whether a search service answers at this address, saving nothing."""
+    if _access(hass, connection, msg) is None:
+        return
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    result = await check_service(hass, entry.options, msg[CONF_URL], msg["token"])
+    connection.send_result(msg["id"], {"result": result})
 
 
 _HOUR = vol.All(vol.Coerce(int), vol.Range(min=0, max=24))

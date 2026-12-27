@@ -6,7 +6,9 @@ import logging
 import secrets
 from typing import Any
 
+from aiohttp import ClientError, ClientTimeout
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, LOCAL_URL, valid_endpoint
 
@@ -52,6 +54,39 @@ async def _pair(hass: HomeAssistant) -> str:
     return token
 
 
+def _saved_or_typed_token(options, url: str, typed: str) -> str:
+    """Return the typed token, or the saved one, which never goes to a changed host."""
+    return typed or (options.get(CONF_TOKEN, "") if url == options.get(CONF_URL) else "")
+
+
+async def check_service(hass: HomeAssistant, options, url: str, token: str) -> str:
+    """Try an external search service without saving it. Returns "ok" or what is wrong."""
+    url = url.strip().rstrip("/")
+    token = _saved_or_typed_token(options, url, token.strip())
+    if url == LOCAL_URL or not valid_endpoint(url, "x" * 32):
+        return "bad_address"
+    if not token:
+        return "no_token"
+    if not valid_endpoint(url, token):
+        return "bad_token"
+    try:
+        async with async_get_clientsession(hass).post(
+            f"{url}/status",
+            json={},
+            headers={"Authorization": f"Bearer {token}"},
+            allow_redirects=False,
+            timeout=ClientTimeout(total=10, connect=5),
+        ) as response:
+            if response.status == 401:
+                return "wrong_token"
+            if response.status != 200:
+                return "not_search"
+            body = await response.content.read(4096)
+    except (TimeoutError, ClientError):
+        return "unreachable"
+    return "ok" if b'"cloud_configured"' in body else "not_search"
+
+
 async def search_options(hass: HomeAssistant, options, fields) -> dict[str, Any]:
     """Save only search fields and never forward a credential to a changed host."""
     values = search_defaults(options)
@@ -63,8 +98,7 @@ async def search_options(hass: HomeAssistant, options, fields) -> dict[str, Any]
         token = fields.get(CONF_TOKEN, "").strip()
         if url == LOCAL_URL:
             raise ValueError("invalid_search")
-        if not token and url == options.get(CONF_URL):
-            token = options.get(CONF_TOKEN, "")
+        token = _saved_or_typed_token(options, url, token)
     else:
         url = LOCAL_URL
         token = await _pair(hass)
