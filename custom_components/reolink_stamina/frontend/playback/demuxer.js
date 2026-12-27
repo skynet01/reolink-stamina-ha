@@ -31,7 +31,7 @@ export function loadDemuxer() {
 /**
  * Whether this browser can demux in software at all.
  *
- * False on every iPhone: iOS exposes no `MediaSource`, so there is nothing to feed.
+ * False on an iPhone before iOS 17.1, which has no Media Source of either kind to feed.
  */
 export function canDemux(demuxer) {
   try {

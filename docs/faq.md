@@ -53,7 +53,7 @@ logger:
 | Symptom | Likely cause |
 | --- | --- |
 | Black window, or "this browser cannot decode this recording" | Every route was tried and none drew a frame. If the log says ffmpeg is missing, install it — the conversions need it |
-| Nothing plays in the iPhone app | iOS cannot read the recorder's stream at all and needs the repackaged one, which needs ffmpeg |
+| Nothing plays in the iPhone app | Before iOS 17.1 an iPhone needs the recording repackaged, which needs ffmpeg |
 | One camera is black on the phone while the others play | Its stream needs re-encoding rather than repackaging; it finds that rung by itself, and the log says what ffmpeg made of it at debug |
 | Low resolution needs converting too, not just high | Some models encode H.265 on both streams. The route is chosen by what the stream contains, not by which resolution it is |
 | Playback is slow and the badge says "Re-encoded" | The machine is converting in software. Expected on a Pi at high resolution |

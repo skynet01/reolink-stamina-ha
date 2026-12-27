@@ -18,6 +18,7 @@
  */
 
 import { canDemux, decodedFrames, isHevcCodec, loadDemuxer } from "./demuxer.js";
+import { flvLoader } from "./flv-loader.js";
 import {
   CONVERTED_ROUTES,
   HEVC_SUPPORTED,
@@ -35,7 +36,7 @@ import {
 } from "./routes.js";
 
 /** How often to ask whether anything is actually being decoded. */
-const DECODE_POLL_MS = 500;
+const DECODE_POLL_MS = 250;
 /**
  * How long a route may hold data it is not decoding before it counts as failed.
  *
@@ -63,8 +64,53 @@ const DECODE_CEILING_MS = 25000;
  */
 const CONVERTED_CEILING_MS = 40000;
 
+/**
+ * How long a picture may stand still before the route counts as failed.
+ *
+ * An iPhone collects about three seconds of sound first, and a converted route sends what it
+ * makes in pieces of four.
+ */
+const FROZEN_MS = 12000;
+/**
+ * A route that failed in passing is opened again, but not twice within this many seconds of
+ * footage: one that plays on for longer than this is working.
+ */
+const RETRY_APART_S = 10;
+/** What has arrived may still be on its way to the element for this long. */
+const APPENDED_WITHIN_MS = 400;
+/** A stream that stops this far short of the recording's end was cut off. */
+const CUT_SHORT_S = 5;
+
+/** A clock past this has moved. Safari nudges it a little on the first frame. */
+const MOVED = 0.05;
+/** And past this it is running, rather than having drawn a frame or two and stopped. */
+const RUNNING = 0.3;
+const MOTION_EVENTS = ["timeupdate", "pause"];
+/**
+ * How long Safari gets to start by itself, and how much footage makes it worth asking.
+ *
+ * About one clip in three it draws the first frame, says it is playing, and then stands still
+ * until it has three seconds in hand. A seek of a fiftieth of a second sets it off at once.
+ */
+const NUDGE_AFTER_MS = 200;
+const NUDGE_LEAD_S = 0.25;
+
+/**
+ * How far ahead of the picture a stream that ran dry once is let get before it goes on.
+ *
+ * The recorder sends a second of footage a second, so a clip that starts at once stays only a
+ * third of a second ahead, and over a poor connection it would stop again at every hiccup. A
+ * lead gathered once lasts, for the same reason, until the end of the clip.
+ */
+const LEAD_S = 1.5;
+/** And how long that may take, on a connection that never gets ahead. */
+const LEAD_WITHIN_MS = 6000;
+
 /** What the element reports when it could not open the source at all. */
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
+const MEDIA_ERR_NETWORK = 2;
+/** The code of the exception thrown for a codec that Media Source Extensions will not take. */
+const NOT_SUPPORTED = 9;
 
 export class PlaybackSource {
   /**
@@ -93,7 +139,7 @@ export class PlaybackSource {
     /**
      * Whether the recording is H.265, where the demuxer got far enough to say.
      *
-     * Unknown on a route where nothing demuxes it here — an iPhone, or either conversion —
+     * Unknown on a route where nothing demuxes it here, which is either conversion,
      * and that matters: it is what tells a stalled decoder apart from a container this
      * browser could not read, which want opposite answers.
      */
@@ -102,6 +148,18 @@ export class PlaybackSource {
     this._decoding = false;
     this._decodeProbe = null;
     this._player = null;
+    /** Whether this clip got to its route by something other than what the browser can play. */
+    this._byAccident = false;
+    /** Where in the recording it was last opened again after failing. */
+    this._retriedAt = null;
+    /** Forgets to reopen a stream that failed while paused, where one is waiting for play. */
+    this._later = null;
+    /** Where the element's clock starts: at zero, except in a whole file opened part way in. */
+    this._startsAt = 0;
+    /** Stops gathering a lead, while one is being gathered. */
+    this._fill = null;
+    /** Whether everything the recorder had to send has arrived. */
+    this._complete = false;
   }
 
   set api(api) {
@@ -114,6 +172,11 @@ export class PlaybackSource {
 
   get routeLabel() {
     return ROUTE_LABELS[this._route] || null;
+  }
+
+  /** Changes with every opening, so an answer that took a while can tell it is out of date. */
+  get attempt() {
+    return this._request;
   }
 
   /** Whether a frame has actually been decoded on the current route. */
@@ -149,6 +212,8 @@ export class PlaybackSource {
     this._sourceIsHevc = false;
     this._decoding = false;
     this._timeOffset = 0;
+    this._byAccident = false;
+    this._retriedAt = null;
     if (!keepRoute) this._route = this._recalledRoute(event, stream);
     return this._route;
   }
@@ -161,7 +226,9 @@ export class PlaybackSource {
 
   /** Note that this route works here, so the next clip opens straight onto it. */
   _rememberWorkingRoute() {
-    if (!this._event) return;
+    // A connection that dropped once says nothing about the next clip, and remembering what it
+    // led to kept a camera on the slow route for months.
+    if (!this._event || this._byAccident) return;
     const memory = readRouteMemory();
     const keys = routeMemoryKeys(this._event, this._stream);
     if (recalledRoute(memory, keys) === this._route) return;
@@ -231,6 +298,8 @@ export class PlaybackSource {
    */
   async _openPassthrough(file, seek) {
     const request = this._request;
+    // Fetched alongside the address rather than after it, for the first clip of a visit.
+    const library = loadDemuxer().catch(() => null);
     let source;
     try {
       source = await this._api.streamUrl(this._streamArgs(file, seek));
@@ -238,7 +307,7 @@ export class PlaybackSource {
       if (this._request !== request) return;
       // eslint-disable-next-line no-console
       console.warn("Reolink Stamina: stream unavailable", err);
-      this._giveUpUnless(this.failover("the stream could not be opened"));
+      this._giveUpUnless(this._passingFailure("the stream could not be opened"));
       return;
     }
     if (this._request !== request) return; // switched away while opening
@@ -249,6 +318,7 @@ export class PlaybackSource {
       this._timeOffset = Math.min(0, Math.floor(seek) - (Number(source.file_seek) || 0));
       this._video.src = source.url;
       const startAt = Math.max(0, Number(source.file_seek) || 0);
+      this._startsAt = startAt;
       if (startAt) {
         // Until metadata arrives, the element reports file time zero, possibly hours
         // before this row. Keep the requested position through that first timeupdate.
@@ -265,15 +335,10 @@ export class PlaybackSource {
       return;
     }
 
-    let demuxer;
-    try {
-      demuxer = await loadDemuxer();
-    } catch {
-      demuxer = null;
-    }
+    const demuxer = await library;
     if (this._request !== request) return;
     if (!canDemux(demuxer)) {
-      // No Media Source Extensions, which is every iPhone: nothing here can demux FLV.
+      // No Media Source Extensions, which is an iPhone before iOS 17.1: nothing here can demux FLV.
       this._giveUpUnless(this.failover("this browser has no Media Source Extensions", false));
       return;
     }
@@ -282,12 +347,28 @@ export class PlaybackSource {
       this._begin(ROUTE_STREAM, seek);
       const player = demuxer.createPlayer(
         { type: "flv", isLive: true, url: source.url },
-        { enableStashBuffer: false, stashInitialSize: 128, lazyLoad: false }
+        {
+          enableStashBuffer: false,
+          stashInitialSize: 128,
+          lazyLoad: false,
+          customLoader: flvLoader(demuxer),
+        }
       );
       this._player = player;
       player.attachMediaElement(this._video);
-      player.on(demuxer.Events.ERROR, () => this._player === player && this.handleError());
-      player.on(demuxer.Events.MEDIA_INFO, (info) => this._player === player && this.handleMediaInfo(info));
+      // Answered a moment later: either may destroy the player, which it does not survive while
+      // it is still telling its listeners.
+      const heard = (answer) => (...args) => setTimeout(() => this._player === player && answer(...args));
+      player.on(demuxer.Events.ERROR, heard((type, detail, info) => {
+        // Anything but a format this browser has no use for is a matter of this moment.
+        const passing =
+          type === demuxer.ErrorTypes.NETWORK_ERROR ||
+          (detail === demuxer.ErrorDetails.MEDIA_MSE_ERROR && info?.code !== NOT_SUPPORTED);
+        if (passing && !this._video.error) this._giveUpUnless(this._passingFailure(detail));
+        else this.handleError();
+      }));
+      player.on(demuxer.Events.MEDIA_INFO, heard((info) => this.handleMediaInfo(info)));
+      player.on(demuxer.Events.LOADING_COMPLETE, heard(() => this._onAllArrived()));
       player.load();
       this._armDecodeProbe();
       this._attemptPlay(player.play());
@@ -316,6 +397,8 @@ export class PlaybackSource {
       if (this._request !== request) return; // switched away while opening
 
       this._begin(this._route, seek, format);
+      // An iPhone only feeds the demuxer with AirPlay off. A stream it plays itself can have it.
+      this._video.disableRemotePlayback = false;
       this._video.src = url;
       this._video.load();
       this._armDecodeProbe();
@@ -359,6 +442,7 @@ export class PlaybackSource {
   enterRoute(route) {
     const resumeAt = this.displayTime;
     this._route = route;
+    this._retriedAt = null; // what the last route did is not held against this one
     this._onRouteChange();
     this._overlay.show(
       ROUTE_LABELS[route]?.icon || "mdi:progress-clock",
@@ -385,6 +469,60 @@ export class PlaybackSource {
     return true;
   }
 
+  get _mayRetry() {
+    return this._retriedAt === null || Math.abs(this.displayTime - this._retriedAt) > RETRY_APART_S;
+  }
+
+  /**
+   * The stream closed without an error, which a recorder that went away does as well as one
+   * that is finished. Only once: a recording can hold less than the search said it would.
+   */
+  _onAllArrived() {
+    this._complete = true;
+    const player = this._player;
+    setTimeout(() => this._player === player && this._checkCutShort(), APPENDED_WITHIN_MS);
+  }
+
+  _checkCutShort() {
+    const { buffered } = this._video;
+    const arrived = this._timeOffset + (buffered.length ? buffered.end(buffered.length - 1) : 0);
+    if (arrived < (this._event?.duration || 0) - CUT_SHORT_S && this._mayRetry) {
+      this._passingFailure("it was cut off");
+    }
+  }
+
+  /**
+   * Answer a failure that says nothing about what this browser can play: a connection that
+   * dropped, a recorder that was busy, a picture that stopped arriving.
+   *
+   * The same route is opened again from the same place, since it starts in a fraction of the
+   * time any conversion takes. Only when that fails too is the next one tried, and what then
+   * plays is not remembered.
+   */
+  _passingFailure(reason, { again = true } = {}) {
+    if (this._srcRoute !== null && this._decoding && this._video.paused && !this._video.ended) {
+      // Opening it plays it, and somebody paused this. It can wait until they are back.
+      const resume = () => {
+        this._later = null;
+        this._giveUpUnless(this._passingFailure(reason, { again }));
+      };
+      this._later?.();
+      this._later = () => this._video.removeEventListener("play", resume);
+      this._video.addEventListener("play", resume, { once: true });
+      return true;
+    }
+    if (again && this._mayRetry) {
+      this._retriedAt = this.displayTime;
+      // eslint-disable-next-line no-console
+      console.debug(`Reolink Stamina: ${this._route} route failed (${reason}); opening it again`);
+      this._overlay.busy();
+      this.open({ seek: this.displayTime, quiet: true });
+      return true;
+    }
+    this._byAccident = true;
+    return this.failover(reason);
+  }
+
   /**
    * Say that this clip cannot be played here, and offer the thing that does work.
    *
@@ -403,7 +541,8 @@ export class PlaybackSource {
    * only the player can decide what to say — or whether the other resolution is worth a try.
    */
   handleError() {
-    if (!this._video.getAttribute("src")) return { handled: true, decodeFailure: false };
+    // Not by the `src` attribute: an iPhone's demuxer hands the element an object instead.
+    if (this._srcRoute === null) return { handled: true, decodeFailure: false };
 
     // Before anything is read into the failure: a browser that asked for a playlist and then
     // would not open one has said nothing about the recording at all.
@@ -412,6 +551,9 @@ export class PlaybackSource {
     // A decode failure means the bytes arrived fine and the codec is the problem, so
     // repackaging would change nothing: what has to change is the codec.
     const mediaError = this._video.error;
+    if (mediaError?.code === MEDIA_ERR_NETWORK) {
+      return { handled: this._passingFailure("the connection dropped"), decodeFailure: false };
+    }
     const decodeFailure = Boolean(mediaError && (mediaError.code === 3 || mediaError.code === 4));
     if (decodeFailure) this._codecFailure = true;
 
@@ -517,7 +659,7 @@ export class PlaybackSource {
       this._decoding = true;
       // Only now is there something to look at, so only now does the spinner come down.
       this._overlay.hide();
-      this._rememberWorkingRoute();
+      this._awaitMotion();
       // And only now is the route worth claiming: "playing straight from the recorder" is a
       // different statement from "opened and waiting to see", and the badge makes it.
       this._onRouteChange();
@@ -545,7 +687,114 @@ export class PlaybackSource {
     // container's — but only where we know the codec, since repackaging is the right answer
     // to an H.264 stream this browser could not read.
     const blame = stalled && this._sourceIsHevc;
-    this._giveUpUnless(this.failover(stalled ? "nothing was decoded" : "nothing arrived", blame));
+    this._giveUpUnless(
+      stalled
+        ? this.failover("nothing was decoded", blame)
+        : this._passingFailure("nothing arrived", { again: false }) // a long wait already
+    );
+  }
+
+  /**
+   * Between the first frame and the picture moving. Keep the spinner over that frame, or it
+   * looks like a clip that froze.
+   *
+   * One that never moves did freeze. The route is only worth remembering, or keeping, once
+   * the picture has moved.
+   */
+  _awaitMotion() {
+    const video = this._video;
+    this._clearMotion();
+    let nudged = 0;
+    const played = () => video.currentTime - this._startsAt - nudged;
+    if (played() > RUNNING) {
+      this._rememberWorkingRoute();
+      return;
+    }
+    if (!video.paused && played() <= MOVED) this._overlay.busy();
+    let at = video.currentTime;
+    let since = Date.now();
+    const look = () => {
+      if (played() > MOVED) this._overlay.clearBusy();
+      if (played() > RUNNING) {
+        this._clearMotion();
+        this._rememberWorkingRoute();
+        return;
+      }
+      if (video.currentTime !== at || video.paused || document.hidden) {
+        // Standing still is what was asked for, or what a tab in the background does.
+        at = video.currentTime;
+        since = Date.now();
+        if (video.paused) this._overlay.clearBusy();
+        return;
+      }
+      const still = Date.now() - since;
+      if (!nudged && this._player && still > NUDGE_AFTER_MS && this._lead() > NUDGE_LEAD_S) {
+        nudged = 0.02;
+        video.currentTime += nudged;
+      } else if (still > FROZEN_MS) {
+        this._clearMotion();
+        this._giveUpUnless(this._passingFailure("the picture froze"));
+      }
+    };
+    const timer = setInterval(look, 100);
+    for (const type of MOTION_EVENTS) video.addEventListener(type, look);
+    this._motion = () => {
+      clearInterval(timer);
+      for (const type of MOTION_EVENTS) video.removeEventListener(type, look);
+    };
+  }
+
+  _clearMotion() {
+    this._motion?.();
+    this._motion = null;
+  }
+
+  /** Whether the picture is held still on purpose, to get some way ahead of it. */
+  get filling() {
+    return this._fill !== null;
+  }
+
+  /** Seconds of footage in hand that follow on from the picture, a hairline of a gap aside. */
+  _lead() {
+    const { buffered, currentTime } = this._video;
+    for (let i = 0; i < buffered.length; i += 1) {
+      if (buffered.start(i) <= currentTime + 0.1 && buffered.end(i) > currentTime) return buffered.end(i) - currentTime;
+    }
+    return 0;
+  }
+
+  /** The element ran out of footage mid-clip: hold it until there is enough to go on with. */
+  ranDry() {
+    const video = this._video;
+    const moving = this._player && this._decoding && !this._motion;
+    if (!moving || this.filling || this._complete || video.paused) return;
+    const since = Date.now();
+    let most = this._lead();
+    let grew = since;
+    // Stopped by its speed: a pause would be taken for somebody pressing the button.
+    video.playbackRate = 0;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const ahead = this._lead();
+      if (ahead > most) [most, grew] = [ahead, now];
+      if (now - grew > FROZEN_MS && !this._complete && !video.paused) {
+        this._stopFilling();
+        this._giveUpUnless(this._passingFailure("the recording stopped arriving"));
+        return;
+      }
+      const enough = ahead >= LEAD_S || (ahead > 0.3 && now - since > LEAD_WITHIN_MS);
+      if (!enough && !this._complete && !video.paused) return;
+      this._stopFilling();
+      this._overlay.clearBusy();
+    }, 100);
+    this._fill = () => clearInterval(timer);
+  }
+
+  _stopFilling() {
+    if (!this._fill) return;
+    this._fill();
+    this._fill = null;
+    this._video.playbackRate = 1;
   }
 
   /** The element says it has data; check straight away rather than waiting for the poll. */
@@ -567,6 +816,12 @@ export class PlaybackSource {
       this._metadata = null;
     }
     this._clearDecodeProbe();
+    this._clearMotion();
+    this._stopFilling();
+    this._later?.();
+    this._later = null;
+    this._complete = false;
+    this._startsAt = 0;
 
     const player = this._player;
     this._player = null;

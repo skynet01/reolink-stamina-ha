@@ -76,7 +76,7 @@ export const HEVC_SUPPORTED = (() => {
  * Which container a server-converted stream should arrive in, for *this* browser.
  *
  * HLS wherever the browser plays it natively, which means every Apple one. That is not a
- * preference: iOS has no `MediaSource` at all, and Safari refuses a progressive stream
+ * preference: Safari refuses a progressive stream
  * whose length is unknown and whose server cannot answer range requests — which any
  * live-paced route is. HLS is the only thing it will take, and it is what makes playback
  * work in the Home Assistant app on an iPhone.
@@ -186,8 +186,10 @@ export function nextRoute(current, { decodeFailure = false } = {}) {
  */
 // Versioned: an earlier build decided a route "worked" from the video element's reported
 // dimensions, which Safari fills in from a track header it never manages to decode. Those
-// entries pinned a black window in place, so they are abandoned rather than trusted.
-const ROUTE_MEMORY_KEY = "reolink_stamina.routes.v2";
+// entries pinned a black window in place, so they are abandoned rather than trusted. And
+// again when iPhones learned to play the recorder's own stream: each remembered repackaging,
+// which starts eight seconds later.
+const ROUTE_MEMORY_KEY = "reolink_stamina.routes.v3";
 // Which release of the integration wrote what is currently in that key.
 const ROUTE_RELEASE_KEY = "reolink_stamina.routes.release";
 const ROUTE_MEMORY_TTL = 90 * 24 * 3600 * 1000;

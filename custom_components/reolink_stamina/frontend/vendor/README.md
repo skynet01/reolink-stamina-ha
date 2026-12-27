@@ -1,10 +1,10 @@
 # Vendored dependency
 
-## mpegts.js 1.7.3
+## mpegts.js 1.8.2
 
 `mpegts.js` — https://github.com/xqq/mpegts.js — Apache-2.0 (the maintained fork of Bilibili's flv.js). Vendored rather than loaded from a CDN so the panel works on an isolated network and cannot break when a CDN does.
 
-It demuxes the FLV stream the recorder serves and feeds it to the browser through Media Source Extensions. This is the same thing the recorder's own web player does, and it is why this integration needs no ffmpeg: the recorder already sends a container the browser can read, so nothing has to be transcoded or segmented server-side.
+It demuxes the FLV stream the recorder serves and feeds it to the browser through Media Source Extensions. This is the same thing the recorder's own web player does, and it is why this integration needs no ffmpeg: the recorder already sends a container the browser can read, so nothing has to be transcoded or segmented server-side. Since 1.8 that includes an iPhone on iOS 17.1 or later, through Apple's Managed Media Source.
 
 Replacing it means downloading `dist/mpegts.js` from that release and updating this note.
 
