@@ -12,9 +12,8 @@
 
 import { adoptStyles, el, icon } from "../dom.js";
 import { SHARED } from "../theme.js";
-import { addDays, formatDayLabel, isoDate, parseIsoDate, stateWords } from "../format.js";
+import { addDays, formatDayLabel, isoDate, localClocks, parseIsoDate, stateWords } from "../format.js";
 import { tellStory } from "../story.js";
-import { timelineClocks } from "../timeline.js";
 
 /** Counted afresh every night, so an hour old is as good as new. */
 const LEARNED_FOR_MS = 3_600_000;
@@ -261,7 +260,7 @@ export class RelevanceSheet extends HTMLElement {
 
   /** Which camera and when, for the detection being looked at rather than for its recording. */
   _renderHead(event, at) {
-    const clocks = timelineClocks(this._store.api?.hass?.locale);
+    const clocks = localClocks(this._store.api?.hass?.locale);
     // A recording filed under one day can hold something seen just before that midnight.
     let day = event.start.slice(0, 10);
     const seen = clocks.date.format(new Date(at));
@@ -403,7 +402,7 @@ export class RelevanceSheet extends HTMLElement {
     const hass = this._store.api?.hass;
     const learned = this._learned.get(`${event.entry_id}:${event.channel}`);
     const kinds = learned?.kinds || [];
-    const clocks = timelineClocks(hass?.locale);
+    const clocks = localClocks(hass?.locale);
     const hourName = (hour) => {
       const at = new Date(2026, 0, 28, hour);
       const { hourCycle } = clocks.clock.resolvedOptions();

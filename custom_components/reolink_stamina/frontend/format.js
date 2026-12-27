@@ -108,6 +108,17 @@ export function stateWords(hass, entityId, state) {
   }
 }
 
+/** Short clock and date formats that follow the time format set in Home Assistant. */
+export function localClocks({ language, time_format: format } = {}) {
+  const locale = format === "system" ? undefined : language;
+  const options = { hour: "numeric", minute: "2-digit" };
+  if (format === "am_pm" || format === "24") options.hourCycle = format === "am_pm" ? "h12" : "h23";
+  return {
+    clock: new Intl.DateTimeFormat(locale, options),
+    date: new Intl.DateTimeFormat(language, { month: "short", day: "numeric" }),
+  };
+}
+
 export function formatTime(iso, locale) {
   const date = new Date(iso);
   return date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
