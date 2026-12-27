@@ -426,6 +426,22 @@ def _trim(value: float) -> str:
     return f"{value:.0f}" if float(value).is_integer() else f"{value:g}"
 
 
+# States that are the absence of a reading rather than a reading: an entity that is offline, one
+# that never reports, and every event older than a signal that was added later.
+_NO_READING = frozenset({"unknown", "unavailable", "none", ""})
+
+
+def has_reading(value: str) -> bool:
+    """Whether a signal actually said something at the time.
+
+    Missing readings are left out of the history and out of the score. Counted as a state of
+    their own they did two kinds of harm. A camera that dropped off the network was marked
+    unusual for it. And a door sensor added last week had months of `unknown` behind it, so
+    "closed" looked rare on every event, for a door that is always closed.
+    """
+    return value.strip().lower() not in _NO_READING
+
+
 def signal_value(entity_id: str, raw: str, model: Model) -> str:
     """Return the label a signal's reading is counted as.
 
@@ -485,6 +501,8 @@ def build(events: list[Event], *, now: float, scope: str = DEFAULT_RELEVANCE_SCO
             profile.day_of_week.add(event.day_of_week, weight)
             profile.kinds.add(event.kind, weight)
             for entity_id, value in event.context:
+                if not has_reading(value):
+                    continue
                 profile.signals.setdefault(entity_id, Categorical()).add(
                     signal_value(entity_id, value, model), weight
                 )

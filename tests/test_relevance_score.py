@@ -453,39 +453,39 @@ def test_a_busy_camera_can_tell_one_day_from_another():
     assert unheard_of > ordinary
 
 
-def test_a_signal_that_never_reports_is_not_counted_at_all():
-    """A siren that has never fired is not evidence, and it was being treated as strong.
-
-    One category means a probability of one, and a surprisal measured against two categories
-    is then a *constant* negative — subtracted from every score on that camera for ever. It
-    cost nothing to notice and it moved the line for everything else.
-    """
-    silent = _with(_history(), "siren.never_fired", ["unknown"])
-    model = build(silent, now=_NOW)
-    calibrate(model, silent, floor=0.0)
-
-    result = score(silent[-1], model, previous=None)
-    assert not [term for term in result.terms if term.name == "signal"], (
-        "a signal with nothing to say should contribute no term"
-    )
-
-    # And the score is the same as it would be with the signal absent entirely.
+@pytest.mark.parametrize("missing", ["unknown", "unavailable", "Unavailable", ""])
+def test_a_missing_reading_is_left_out(missing):
+    """An offline camera or a sensor that never reports says nothing about the event."""
     plain = _history()
     bare = build(plain, now=_NOW)
-    calibrate(bare, plain, floor=0.0)
-    assert math.isclose(result.total, score(plain[-1], bare, previous=None).total, abs_tol=1e-9)
+    expected = score(plain[-1], bare, previous=None).total
+
+    silent = _with(plain, "siren.never_fired", [missing])
+    model = build(silent, now=_NOW)
+    result = score(silent[-1], model, previous=None)
+    assert not [term for term in result.terms if term.name == "signal"]
+    assert not model.profile(silent[-1].camera, silent[-1].kind).signals
+    assert math.isclose(result.total, expected, abs_tol=1e-9)
+
+    # Nor does a sensor that usually reports count when it drops out for one event.
+    healthy = _with(plain, "siren.never_fired", ["off", "on"])
+    dropped = _with(plain[-1:], "siren.never_fired", [missing])[0]
+    result = score(dropped, build(healthy, now=_NOW), previous=None)
+    assert math.isclose(result.total, expected, abs_tol=1e-9)
 
 
-def test_a_signal_that_is_usually_absent_still_counts_when_it_reports():
-    """The guard is about signals with *nothing* to say, not about ones that are often quiet."""
-    mostly = _with(_history(), "binary_sensor.rare", ["unknown"] * 9 + ["on"])
-    model = build(mostly, now=_NOW)
-    calibrate(model, mostly, floor=0.0)
+def test_a_new_signal_is_not_rare_because_the_past_lacks_it():
+    """A door sensor added last week, closed every time, once raised every score."""
+    late = _with(_history(), "binary_sensor.door", ["unknown"] * 19 + ["off"])
+    model = build(late, now=_NOW)
+    result = score(_with(late[-1:], "binary_sensor.door", ["off"])[0], model, previous=None)
+    (term,) = [term for term in result.terms if term.name == "signal"]
+    assert term.label == "off" and term.contribution == 0.0
 
-    result = score(mostly[-1], model, previous=None)
-    assert [term for term in result.terms if term.name == "signal"], (
-        "one real reading is enough to make a signal worth counting"
-    )
+    # The state it has never been in is still the surprising one.
+    result = score(_with(late[-1:], "binary_sensor.door", ["on"])[0], model, previous=None)
+    (term,) = [term for term in result.terms if term.name == "signal"]
+    assert term.contribution > 1.0
 
 
 # --------------------------------------------------------------- numeric signals
@@ -594,7 +594,7 @@ def test_a_reading_outside_everything_ever_seen_is_the_rare_one():
 
 
 def test_a_state_that_is_not_a_number_is_left_as_itself():
-    """`unavailable` is a category, and a sensor's bands must not swallow it."""
+    """A sensor's bands must not swallow a state."""
     events = _with(_history(), "sensor.lux", list(range(0, 200, 7)))
     model = build(events, now=_NOW)
 
@@ -709,11 +709,7 @@ def test_a_signal_names_itself_in_the_sentence():
 
 
 def test_history_from_before_a_signal_existed_is_not_a_hole():
-    """History from before a signal existed is a value, not a hole.
-
-    A signal added six months in was genuinely unknown until then, and dropping those events
-    would shift every count that mentions it.
-    """
+    """A signal added six months in is scored on the events that have it."""
     events = _signalled_history(days=60)
     # The older half predates the signal entirely. `Event` is slotted, so it is rebuilt
     # rather than copied through a `__dict__` it does not have.

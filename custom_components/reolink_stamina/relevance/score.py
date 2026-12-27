@@ -37,13 +37,13 @@ from .rates import (
     Profile,
     duration_bucket,
     gap,
+    has_reading,
     interpolate,
     preceded,
     predecessor_label,
     quantile,
     signal_value,
 )
-from .shapes import informative
 
 # Below this a term is not worth mentioning in the sentence: it agrees with the model, and
 # saying so would bury the one thing that does not.
@@ -379,41 +379,41 @@ def _terms(
         )
     )
 
-    # Whatever else the user asked to be counted. Absent is a value in its own right rather
-    # than a gap: a signal added six months in was genuinely unknown before that, and
-    # silently skipping those events would shift every count that mentions it.
-    seen = dict(event.context)
-    for entity_id in sorted(set(specific.signals) | set(seen)):
-        # A signal that has only ever read `unknown` is not a signal. A siren that has never
-        # fired, or an entity Home Assistant has disabled, has one category — so its
-        # probability is 1 and its surprisal is a *constant* negative, subtracted from every
-        # score on that camera for ever. It cost nothing to notice and it moved the line.
-        distribution = specific.signals.get(entity_id)
-        if distribution is not None and not informative(distribution):
+    # Whatever else the user asked to be counted, where it had a reading at the time. A missing
+    # reading says nothing about the event, only about the sensor. See `has_reading`.
+    for entity_id, raw in sorted(event.context):
+        if not has_reading(raw):
             continue
+        distribution = specific.signals.get(entity_id)
         # Through the same function the training pass used. A numeric signal is counted as the
         # band its reading fell in, and training recording "12 to 18" while scoring looked up
         # "14.2" would mean no numeric signal ever matched anything it had learned.
-        value = signal_value(entity_id, seen.get(entity_id, "unknown"), model)
-        categories = max(len(distribution.weights) if distribution else 0, 2)
+        value = signal_value(entity_id, raw, model)
+        if distribution is not None and set(distribution.weights) == {value}:
+            # Never been anything else here, so its surprisal would be a constant, taken off
+            # every score on this camera. Listed, because "closed, as always" is worth reading.
+            contribution = 0.0
+        else:
+            categories = max(len(distribution.weights) if distribution else 0, 2)
+            contribution = _surprisal(
+                # Bound as defaults, not captured: a lambda built in a loop that reads the
+                # loop variable sees whatever it holds when the lambda finally runs, which
+                # here is the last signal for every one of them.
+                blend(
+                    lambda p, key=entity_id, was=value, many=categories: (
+                        p.signals[key].probability(was, categories=many)
+                        if key in p.signals
+                        else 1.0 / many
+                    )
+                ),
+                categories,
+            )
         terms.append(
             Term(
                 name="signal",
                 subject=labels.get(entity_id, entity_id),
                 label=value,
-                contribution=_surprisal(
-                    # Bound as defaults, not captured: a lambda built in a loop that reads
-                    # the loop variable sees whatever it holds when the lambda finally runs,
-                    # which here is the last signal for every one of them.
-                    blend(
-                        lambda p, key=entity_id, was=value, many=categories: (
-                            p.signals[key].probability(was, categories=many)
-                            if key in p.signals
-                            else 1.0 / many
-                        )
-                    ),
-                    categories,
-                ),
+                contribution=contribution,
                 seen=distribution.count(value) if distribution else 0,
             )
         )
