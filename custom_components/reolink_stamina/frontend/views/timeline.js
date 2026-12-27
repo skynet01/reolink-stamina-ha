@@ -10,8 +10,10 @@ import {
   laneLayout,
   lanesWidth,
   layoutTags,
+  rangeEdges,
   readZoom,
   recordingAt,
+  recordingNear,
   saveZoom,
   selectedCameraCount,
   timeAt,
@@ -45,6 +47,12 @@ const NAME_FLAT = 64;
 const TOUCH = 44;
 /** How far apart two fingers move, as a ratio, for one step of zoom. */
 const PINCH_STEP = 1.45;
+/** How close to a clip's end, in ms, a typed or pressed time means the clip after it. */
+const BOUNDARY = 5000;
+/** How far, in pixels, a press may miss a short clip and still play it. */
+const PRESS_SLOP = 5;
+/** Between a marker and the list that opens beside it. */
+const POP_GAP = 6;
 
 let measure;
 /** How wide `text` is set in `font`, in pixels. */
@@ -84,7 +92,7 @@ const styles = `
 .name::after { content:""; flex:none; width:var(--thickness); height:4px; border-radius:2px;
   background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
 .name.hovered { color:var(--rv-text); background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
-.name.hovered::after { background:var(--rv-accent); }
+.name.hovered::after { background:var(--camera-color, var(--rv-accent)); }
 .name.selected { color:var(--selection); background:color-mix(in srgb,var(--selection) 16%,transparent); }
 .name.selected::after { background:var(--selection); }
 .names.has-hover .name:not(.hovered,.selected) { opacity:.45; }
@@ -123,6 +131,25 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tick { left:0; right:0; border-top:1px solid var(--rv-line); }
 .tick::before { content:""; position:absolute; width:4px; top:0; height:120px;
   background:repeating-linear-gradient(to bottom,var(--rv-text-dim) 0 1px,transparent 1px 10px); opacity:.5; }
+/* Midnight: the line between two days, named for the one it starts. */
+.tick.midnight { border-top-color:color-mix(in srgb,var(--rv-text) 45%,transparent); }
+.tick.midnight span, .ruler.multi .tick.midnight span { color:var(--rv-text); font-weight:700; }
+/* Not looked at, or not happened yet. Hatched, so an empty lane there does not read as quiet. */
+.unknown { position:absolute; left:0; right:0; pointer-events:none;
+  background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--rv-text) 9%,transparent) 0 1px,transparent 1px 7px),
+    color-mix(in srgb,var(--rv-text) 7%,transparent); }
+.more-day { position:absolute; top:0; left:0; right:0; z-index:3; display:flex; flex-direction:column;
+  align-items:center; gap:6px; pointer-events:none; font:12px system-ui,sans-serif; }
+.more-day[hidden] { display:none; }
+.more-day button { pointer-events:auto; display:inline-flex; align-items:center; gap:4px; min-height:30px;
+  padding:4px 12px; border:1px solid var(--rv-line); border-radius:var(--rv-radius-pill);
+  background:var(--rv-surface-raised); color:var(--rv-accent); font:600 12px system-ui,sans-serif;
+  white-space:nowrap; box-shadow:var(--rv-shadow); cursor:pointer; }
+.more-day button:disabled { color:var(--rv-text-dim); cursor:default; }
+.more-day .icon { --mdc-icon-size:16px; width:16px; height:16px; }
+.more-day span:empty { display:none; }
+.more-day span { padding:0 8px; color:var(--rv-text-dim); text-align:center; }
+:host([phone]) .more-day button { min-height:${TOUCH}px; padding:4px 16px; font-size:13px; }
 .tick span { position:absolute; top:-7px; left:${GUTTER}px; background:var(--rv-surface); color:var(--rv-text-dim); }
 .segment { left:${BAR}px; width:${BAR_WIDTH}px; border-radius:3px;
   background:color-mix(in srgb,var(--rv-accent) 42%,var(--rv-surface)); }
@@ -130,8 +157,8 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .rail::before { content:""; position:absolute; top:0; bottom:0; left:50%; width:1px;
   transform:translateX(-50%); background:color-mix(in srgb,var(--rv-text) 25%,transparent); }
 .rail.hovered { background:color-mix(in srgb,var(--rv-accent) 10%,transparent); }
-.rail.hovered::before { background:var(--rv-accent); }
-.rail.hovered .segment:not(.active) { background:var(--rv-accent); }
+.rail.hovered::before { background:var(--camera-color, var(--rv-accent)); }
+.rail.hovered .segment:not(.active) { background:var(--camera-color, var(--rv-accent)); }
 .ruler.has-hover .rail:not(.hovered,.selected) { opacity:.45; }
 .ruler.moving { pointer-events:none; will-change:transform; }
 .preview-dots { position:absolute; top:-2px; left:-2px; width:4px; height:4px;
@@ -296,11 +323,13 @@ class RecordingTimeline extends HTMLElement {
       onpointerup: (e) => this._up(e),
       onpointercancel: (e) => this._cancelPointer(e),
       onkeydown: (e) => this._key(e),
-    }, this._layer, el("div", { class: "needle" }, this._stamp), this._notch, this._tip, this._scrub, this._pop);
+    }, this._layer, (this._needle = el("div", { class: "needle" }, this._stamp)), this._notch, this._tip, this._scrub,
+      (this._before = this._moreDay(-1)), (this._after = this._moreDay(1)), this._pop);
     this._track.addEventListener("wheel", (e) => {
       // The popover scrolls its own list; the ruler stays where it is.
       if (e.target.closest?.(".pop")) return;
       e.preventDefault();
+      if (!this._selected) return;
       if (e.ctrlKey || e.metaKey) return this._changeZoom(Math.sign(e.deltaY));
       if (!this._moving) this._startMotion();
       this._browse(this._center - e.deltaY * (e.deltaMode ? 16 : 1) * this._scale);
@@ -345,7 +374,10 @@ class RecordingTimeline extends HTMLElement {
       this._track,
       el("footer", {}, this._now, this._jump, this._latest),
     );
-    this._resize = new ResizeObserver(() => this._draw());
+    this._resize = new ResizeObserver(() => {
+      this._draw();
+      this._placeEdges();
+    });
     this._escape = (e) => {
       if (e.key !== "Escape" || !this._popKey) return;
       e.preventDefault();
@@ -361,6 +393,44 @@ class RecordingTimeline extends HTMLElement {
       if (path.includes(this._pop) || path.some((node) => node.classList?.contains("tag"))) return;
       this._dismiss();
     };
+  }
+
+  /** The way on past the first or last day shown. Kept out of the redrawn layer, like the needle. */
+  _moreDay(delta) {
+    const button = el("button", { type: "button", onclick: () => this._store?.extendRange(delta) },
+      icon(delta < 0 ? "mdi:arrow-down" : "mdi:arrow-up"), el("b"));
+    const node = el("div", { class: "more-day", hidden: true }, el("span"), button);
+    node.__button = button;
+    return node;
+  }
+
+  /** Name and place those buttons against the edges of what is known. */
+  _placeEdges() {
+    const height = this._track.clientHeight;
+    const edges = this._edges;
+    const empty = !this._selected;
+    const at = (time) => height / 2 + (this._center - time) / this._scale;
+    for (const [node, side] of [[this._before, edges?.before], [this._after, edges?.after]]) {
+      const older = node === this._before;
+      const y = empty ? 0 : at(older ? edges?.start : edges?.end);
+      const shown = Boolean(side) && height > 0 && (empty || (older ? y < height - 24 : y > 24));
+      if (node.hidden === shown) node.hidden = !shown;
+      if (!shown) continue;
+      const day = this._clocks.date.format(side.day);
+      const text = side.loading ? `Loading ${day}…` : `Show ${day}`;
+      if (node.lastText !== text) {
+        node.lastText = text;
+        node.__button.querySelector("b").textContent = text;
+        node.__button.disabled = side.loading;
+      }
+      const note = empty && older && !side.loading ? this._emptyNote : "";
+      if (node.firstChild.textContent !== note) node.firstChild.textContent = note;
+      const size = node.offsetHeight;
+      const top = empty ? (older ? height * 0.4 : height * 0.4 - size - 12)
+        : older ? Math.min(height - size - 8, Math.max(8, y + 12))
+        : Math.max(8, Math.min(height - size - 8, y - 12 - size));
+      node.style.transform = `translateY(${Math.round(top)}px)`;
+    }
   }
 
   connectedCallback() { this._resize.observe(this._track); }
@@ -402,6 +472,8 @@ class RecordingTimeline extends HTMLElement {
   /** `row` places the ruler; `playingId` is the selection, which may be nothing at all. */
   update(store, row, playingId, locale, pending) {
     this._useLocale(locale);
+    this._store = store;
+    this._edges = store?.startDate && store.cameras.length ? rangeEdges(store) : null;
     if (!row) {
       this._setTip(true);
       this._cancel();
@@ -419,7 +491,12 @@ class RecordingTimeline extends HTMLElement {
       this._layer.replaceChildren();
       this._placeNames(null);
       this._stamp.textContent = this._day.textContent = "";
-      this._track.inert = true;
+      this._needle.hidden = true;
+      // Just after midnight today is often empty, and a blank column looks broken.
+      this._emptyNote = !this._edges ? "" : store.startDate === store.endDate
+        ? `Nothing on ${this._clocks.date.format(this._edges.start)}` : "Nothing on these days";
+      this._track.inert = !this._edges?.before && !this._edges?.after;
+      this._placeEdges();
       this._now.disabled = this._latest.disabled = this._in.disabled = this._out.disabled = true;
       return;
     }
@@ -449,7 +526,9 @@ class RecordingTimeline extends HTMLElement {
     this._camera.textContent = this._lanes.length > 1 ? `${this._lanes.length} cameras` : row.camera;
     this._camera.title = this._lanes.map((lane) => lane.name).join(", ");
     this._track.inert = !this._rows.length;
-    this._first = Math.min(...this._lanes.map((lane) => lane.rows.at(-1)?.start ?? Infinity));
+    this._needle.hidden = false;
+    // As far back as the first day goes, so its edge, and the way past it, can be reached.
+    this._first = Math.min(this._edges?.start ?? Infinity, ...this._lanes.map((lane) => lane.rows.at(-1)?.start ?? Infinity));
     this._last = Math.max(...this._lanes.map((lane) => lane.blocks.reduce((end, b) => Math.max(end, b.end), -Infinity)));
     this._lane = this._lanes.find((lane) => lane.key === this._lane?.key) || this._current;
     const seek = pending?.id === row.id ? pending.seek : null;
@@ -544,8 +623,33 @@ class RecordingTimeline extends HTMLElement {
     this._slide();
   }
 
+  /**
+   * Leave the markers alone while one is pressed. A redraw replaces every marker, and a click
+   * belongs to the node it started on: an update landing between press and release swallowed it.
+   */
+  _hold() {
+    if (this._held) return;
+    this._held = true;
+    const release = () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      // The click follows the release, so draw only once it has been delivered.
+      setTimeout(() => this._unhold(), 60);
+    };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+  }
+
+  _unhold() {
+    this._held = false;
+    if (!this._stale) return;
+    this._stale = false;
+    this._draw();
+  }
+
   _down(e) {
     this._pointer = e.pointerType;
+    if (e.target.closest(".tag, .pop")) this._hold();
     if (this._phone && e.pointerType === "touch" && !e.target.closest(".pop")) {
       // The first finger of a gesture starts the count again, whatever an earlier one lost.
       if (e.isPrimary) this._touches.clear();
@@ -554,6 +658,7 @@ class RecordingTimeline extends HTMLElement {
       if (this._pinch) return;
     }
     if (!e.target.closest(".tag, .pop")) this._dismiss();
+    if (!this._selected) return;
     // A phone's lanes are mostly markers, so a finger that lands on one and moves is still
     // scrubbing. Left uncaptured until it moves, so a tap stays the marker's own click.
     const onTag = this._phone && e.pointerType === "touch" && Boolean(e.target.closest(".tag"));
@@ -590,6 +695,7 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _startMotion() {
+    this._held = this._stale = false;
     this._dismiss();
     this._moving = true;
     this._layer.classList.add("moving");
@@ -633,6 +739,9 @@ class RecordingTimeline extends HTMLElement {
       }
       const box = this._track.getBoundingClientRect();
       this._pan(timeAt(this._drag.center, e.clientY - box.top - box.height / 2, this._scale));
+      this._drag = null;
+      this._commit(Math.max(BOUNDARY, Math.min(5 * MINUTE, PRESS_SLOP * this._scale)));
+      return;
     } else {
       this._move(e);
       cancelAnimationFrame(this._frame);
@@ -663,6 +772,7 @@ class RecordingTimeline extends HTMLElement {
     this._cancel();
     this._scrub.hidden = true;
     if (center != null) this._center = center;
+    this._held = this._stale = false;
     this._dismiss();
     const [a, b] = [...this._touches.values()];
     this._pinch = { distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), zoom: this._zoom };
@@ -747,9 +857,9 @@ class RecordingTimeline extends HTMLElement {
       this._lane = lane;
       this._browsing = true;
       this._pan(time);
-      const hit = recordingAt(lane.rows, time);
+      const hit = recordingAt(lane.rows, time) && recordingNear(lane.rows, time, BOUNDARY);
       if (hit) {
-        this._select(hit.row, Math.floor((time - hit.start) / 1000));
+        this._select(hit.row, hit.seek);
         return;
       }
     }
@@ -767,7 +877,7 @@ class RecordingTimeline extends HTMLElement {
 
   _key(e) {
     if (e.key === "Escape") this._cancelHover();
-    if (e.target !== this._track) return;
+    if (e.target !== this._track || !this._selected) return;
     const step = e.shiftKey ? MINUTE : 1000;
     const target = {
       ArrowUp: this._center + step, ArrowDown: this._center - step,
@@ -793,6 +903,7 @@ class RecordingTimeline extends HTMLElement {
     if (!Number.isFinite(delta) || Math.abs(delta) >= this._buffer ||
         (this._preview && !this._moving)) return this._draw();
     this._layer.style.transform = `translate3d(0,${delta}px,0)`;
+    this._placeEdges();
     const open = this._tags.get(this._popKey);
     if (open) this._place({ top: open.tag.top + delta });
     this._updateStamp();
@@ -806,11 +917,11 @@ class RecordingTimeline extends HTMLElement {
     this._timer = setTimeout(() => this._commit(), 200);
   }
 
-  _commit() {
+  _commit(slack = 0) {
     this._endMotion();
-    const hit = recordingAt(this._lane.rows, this._center);
+    const hit = recordingNear(this._lane.rows, this._center, slack);
     // Leave the ruler in a gap until the user moves it or returns to playback.
-    if (hit) this._select(hit.row, Math.floor((this._center - hit.start) / 1000));
+    if (hit) this._select(hit.row, hit.seek);
     else this._slide();
   }
 
@@ -1114,12 +1225,18 @@ class RecordingTimeline extends HTMLElement {
     // to measure would throw away how far it has been scrolled.
     const size = Math.min(280, pop.scrollHeight + 2);
     const box = this._track.getBoundingClientRect();
-    const side = Math.min(220, window.innerWidth - box.right - 16);
+    // With a mouse it opens right beside the marker, over the other lanes: whoever points at
+    // one camera is not reading the next, and a list across the column reads as unrelated.
+    const icon = this._tags.get(this._popKey)?.node.getBoundingClientRect();
+    const right = icon ? Math.min(icon.right, box.right) : box.right;
+    const room = window.innerWidth - right - POP_GAP - 8;
+    const side = Math.min(220, Math.max(room, icon ? icon.left - POP_GAP - 8 : 0));
     if (pop.showPopover && side >= 150 && (!this._pinned || this._pointer === "mouse")) {
       if (!this._lifted) pop.setAttribute("popover", "manual");
       Object.assign(pop.style, {
         position:"fixed", margin:"0", right:"auto", bottom:"auto",
-        left: box.right + 8 + "px", width: side + "px", maxHeight:"min(280px, 90dvh)",
+        left: (room >= side ? right + POP_GAP : icon.left - POP_GAP - side) + "px",
+        width: side + "px", maxHeight:"min(280px, 90dvh)",
       });
       if (!this._lifted) pop.showPopover();
       this._lifted = true;
@@ -1163,6 +1280,10 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _draw() {
+    if (this._held) {
+      this._stale = true;
+      return;
+    }
     if (!this._selected || !this._rows.length) return;
     const height = this._track.clientHeight;
     if (!height) return;
@@ -1177,8 +1298,18 @@ class RecordingTimeline extends HTMLElement {
     const nodes = [];
     const offset = new Date(this._center).getTimezoneOffset() * MINUTE;
     for (let t = Math.ceil((top - offset) / tick) * tick + offset; t >= bottom; t -= tick) {
-      nodes.push(el("div", { class: "tick", style: { top: y(t) + "px" } },
-        el("span", { text: this._clocks.clock.format(t) })));
+      const midnight = new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0;
+      nodes.push(el("div", { class: midnight ? "tick midnight" : "tick", style: { top: y(t) + "px" } },
+        el("span", { text: midnight ? this._clocks.date.format(t) : this._clocks.clock.format(t) })));
+    }
+    const unknown = (from, until) => {
+      const high = Math.max(-this._buffer, y(until));
+      const low = Math.min(height + this._buffer, y(from));
+      if (low > high) nodes.push(el("div", { class: "unknown", style: { top: high + "px", height: low - high + "px" } }));
+    };
+    if (this._edges) {
+      unknown(-Infinity, this._edges.start);
+      unknown(this._edges.end, Infinity);
     }
     // Events keep a hairline between them; continuous footage runs on unbroken.
     const inset = this._continuous ? 0 : 1;
@@ -1351,6 +1482,7 @@ class RecordingTimeline extends HTMLElement {
     this._in.disabled = this._zoom === 0;
     this._out.disabled = this._zoom === ZOOM_MINUTES.length - 1;
     this._updateStamp();
+    this._placeEdges();
   }
 
   _updateStamp() {

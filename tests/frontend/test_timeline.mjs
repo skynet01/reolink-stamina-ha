@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   cameraTrack, coverage, detectionHits, detectionTags, hitSeek, layoutTags, leadFor, placeTags, readZoom,
-  cameraLanes, recordingAt, rulerRow, saveZoom, timeAt, timelineClocks,
+  cameraLanes, rangeEdges, recordingAt, recordingNear, rulerRow, saveZoom, timeAt, timelineClocks,
   LANE_DOT, LANE_FIT, laneLayout, lanesWidth, selectedCameraCount,
 } from "../../custom_components/reolink_stamina/frontend/timeline.js";
 import { StaminaStore } from "../../custom_components/reolink_stamina/frontend/store.js";
@@ -162,6 +162,12 @@ assert.equal(rulerRow([other, next, row], null, row), row);
 assert.equal(rulerRow([other, next], null, row), next); // same camera
 assert.equal(rulerRow([other], null, row), other);
 assert.equal(rulerRow([dead], null, row), null);
+// A file that runs past midnight is newest, but the ruler opens inside the chosen days.
+const spill = { ...other, id: "spill", start: "2026-08-03T00:05:00+02:00" };
+const lastDay = { ...other, id: "last-day", start: "2026-08-02T23:50:00+02:00" };
+const midnight = Date.parse("2026-08-03T00:00:00+02:00");
+assert.equal(rulerRow([spill, lastDay], null, null, midnight), lastDay);
+assert.equal(rulerRow([spill], null, null, midnight), spill);
 
 const saved = new Map();
 globalThis.localStorage = {
@@ -294,7 +300,7 @@ let Timeline;
 globalThis.customElements = { get: () => null, define: (_, element) => { Timeline = element; } };
 await import("../../custom_components/reolink_stamina/frontend/views/timeline.js");
 const timeline = Object.assign(Object.create(Timeline.prototype), {
-  _useLocale() {}, _cancel() {}, _draw() {}, _camera: {}, _track: {}, _now: {}, _latest: {},
+  _useLocale() {}, _cancel() {}, _draw() {}, _placeEdges() {}, _needle: {}, _camera: {}, _track: {}, _now: {}, _latest: {},
 });
 timeline.update({ ...picker, usableDevices: picker.usableDevices.slice(1) }, row, row.id);
 assert.equal(timeline.row.entry_id, "other");
@@ -302,6 +308,59 @@ assert.equal(timeline._now.disabled, true);
 timeline.update(picker, { ...row, start: "unknown" }, null);
 assert.equal(timeline.row, next);
 assert.ok(Number.isFinite(timeline._center));
+
+// A press or a typed time a moment before one clip ends means the clip that follows.
+{
+  const clip = (id, start, end, extra) => ({ start, end, row: { id, ...extra } });
+  const track = [clip("next", 300_000, 600_000), clip("first", 0, 300_000)];
+  assert.deepEqual(recordingNear(track, 298_000, 5000), { row: track[0].row, seek: 0 });
+  assert.deepEqual(recordingNear(track, 290_000, 5000), { row: track[1].row, seek: 290 });
+  assert.equal(recordingNear(track, 298_000).row.id, "first");
+  // However far out the ruler is zoomed, only the end of a clip counts as its end.
+  assert.equal(recordingNear(track, 200_000, 300_000).row.id, "first");
+  // Nothing follows, or the next clip is not touching: play what was pressed.
+  assert.equal(recordingNear([track[0]], 599_000, 5000).row.id, "next");
+  assert.equal(recordingNear([clip("later", 400_000, 500_000), track[1]], 299_000, 5000).row.id, "first");
+  // All recordings runs on into the next file by itself, so the second asked for is kept.
+  const all = track.map(({ start, end, row }) => clip(row.id, start, end, { all_recordings: true }));
+  assert.deepEqual(recordingNear(all, 298_000, 5000), { row: all[1].row, seek: 298 });
+  // Beside a clip two pixels tall still means that clip; a real gap plays nothing.
+  assert.deepEqual(recordingNear([clip("short", 10_000, 12_000)], 15_000, 5000), { row: { id: "short" }, seek: 0 });
+  assert.equal(recordingNear([clip("short", 10_000, 12_000)], 30_000, 5000), null);
+}
+
+// Outside the chosen days, still loading, and in the future are "unknown", not "quiet".
+{
+  const noon = new Date(2026, 11, 27, 12).getTime();
+  const midnight = (day) => new Date(2026, 11, day).getTime();
+  const bucket = (date, extra) => [date, { date, loaded: true, updating: false, error: null, ...extra }];
+  const range = (startDate, endDate, buckets, extra) =>
+    rangeEdges({ startDate, endDate, buckets: new Map(buckets), canShiftBack: true, canShiftForward: false, ...extra }, noon);
+  assert.deepEqual(range("2026-12-27", "2026-12-27", [bucket("2026-12-27")]), {
+    start: midnight(27), end: noon, before: { day: midnight(26), loading: false }, after: null,
+  });
+  // The day before was asked for and has not been mentioned yet, then is being fetched, then failed.
+  const asked = range("2026-12-26", "2026-12-27", [bucket("2026-12-27")]);
+  assert.deepEqual([asked.start, asked.before], [midnight(27), { day: midnight(26), loading: true }]);
+  assert.equal(range("2026-12-26", "2026-12-27", [bucket("2026-12-27"), bucket("2026-12-26", { loaded: false, updating: true })]).before.loading, true);
+  assert.equal(range("2026-12-26", "2026-12-27", [bucket("2026-12-27"), bucket("2026-12-26", { loaded: false, error: "offline" })]).start, midnight(26));
+  // A past day ends at its own midnight and can be left in both directions.
+  const past = range("2026-12-20", "2026-12-20", [bucket("2026-12-20")], { canShiftForward: true });
+  assert.deepEqual([past.end, past.after.day, past.before.day], [midnight(21), midnight(21), midnight(19)]);
+  assert.equal(range("2026-12-27", "2026-12-27", [bucket("2026-12-27")], { canShiftBack: false }).before, null);
+
+  // Adding a day keeps what is loaded and playing.
+  const extend = new StaminaStore({});
+  extend._scheduleResubscribe = extend._persist = () => {};
+  const [today, before] = [extend.startDate, new Date()];
+  before.setDate(before.getDate() - 1);
+  extend.buckets.set("a", {});
+  extend.selectedEventId = "x";
+  assert.equal(extend.extendRange(1), false);
+  assert.equal(extend.extendRange(-1), true);
+  assert.deepEqual([extend.endDate, new Date(extend.startDate + "T00:00").getDate()], [today, before.getDate()]);
+  assert.deepEqual([extend.buckets.size, extend.selectedEventId, extend.rangePreset], [1, "x", null]);
+}
 
 // Switching modes comes back to the same camera and instant.
 {

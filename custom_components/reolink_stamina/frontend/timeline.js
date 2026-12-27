@@ -1,4 +1,4 @@
-import { sortTriggers, triggerMeta } from "./format.js";
+import { addDays, isoDate, parseIsoDate, sortTriggers, triggerMeta } from "./format.js";
 
 export function timelineClocks({ language, time_format: format } = {}) {
   const locale = format === "system" ? undefined : language;
@@ -18,6 +18,34 @@ export function cameraTrack(events, selected) {
     .map((row) => ({ row, start: Date.parse(row.start), end: Date.parse(row.end) }))
     .filter(({ start, end }) => end > start)
     .sort((a, b) => b.start - a.start);
+}
+
+/**
+ * Where the ruler stops knowing: `{start, end, before, after}`, instants and what lies past them.
+ *
+ * Outside the chosen days, and in the future, an empty ruler means "not looked at" and not
+ * "nothing happened", so the ruler has to be able to say which. `before` and `after` are the
+ * neighbouring day as `{day, loading}`, or null where there is none to load.
+ */
+export function rangeEdges(store, now = Date.now()) {
+  const first = parseIsoDate(store.startDate);
+  const last = parseIsoDate(store.endDate);
+  // Days still on their way are unknown too. The first answer names every camera-day, so a day
+  // it has not mentioned is on its way, and one that failed will not get better by waiting.
+  const waiting = new Map();
+  for (const { date, loaded, error, updating } of store.buckets.values()) {
+    waiting.set(date, waiting.get(date) || (!loaded && !error && Boolean(updating)));
+  }
+  let start = addDays(last, 1);
+  while (start > first && (store.truncated || waiting.get(isoDate(addDays(start, -1))) === false)) start = addDays(start, -1);
+  const loading = start > first;
+  return {
+    start: +start,
+    end: Math.min(now, +addDays(last, 1)),
+    before: loading ? { day: +addDays(start, -1), loading }
+      : store.canShiftBack ? { day: +addDays(first, -1), loading } : null,
+    after: store.canShiftForward ? { day: +addDays(last, 1), loading: false } : null,
+  };
 }
 
 /** Match the picker order, including selected cameras with no footage in this range. */
@@ -95,15 +123,49 @@ export function recordingAt(track, time) {
 }
 
 /**
+ * The recording a press on the ruler means, as `{row, seek}`, or null in a gap.
+ *
+ * `slack` is how far off, in ms, a press may be and still count. Clips cut from continuous
+ * footage touch, and a press a moment before one ends would open its last second or two and
+ * look like nothing played, so it means the clip that follows. A press just beside a short
+ * clip, which can be two pixels tall, means that clip. All recordings carries on into the
+ * next file by itself, so there only the second kind applies.
+ */
+export function recordingNear(track, time, slack = 0) {
+  const hit = recordingAt(track, time);
+  if (hit) {
+    const edge = Math.min(slack, 30_000, (hit.end - hit.start) / 10);
+    if (!hit.row.all_recordings && hit.end - time <= edge) {
+      const next = track.filter(({ start }) => start > hit.start && start <= hit.end + 1000).at(-1);
+      if (next) return { row: next.row, seek: 0 };
+    }
+    return { row: hit.row, seek: Math.floor((time - hit.start) / 1000) };
+  }
+  let near = null;
+  let best = slack;
+  for (const block of track) {
+    const away = time < block.start ? block.start - time : time - block.end;
+    if (away <= best) {
+      best = away;
+      near = block;
+    }
+  }
+  return near && { row: near.row, seek: 0 };
+}
+
+/**
  * Which recording the ruler is drawn around. The one playing, if any; otherwise the one it
  * already showed, so that opening the timeline plays nothing and new rows do not move it.
+ * To begin with that is the newest one inside the chosen days: a file can run past midnight,
+ * and starting on its tail would open the ruler on a day that is not loaded.
  */
-export function rulerRow(events, selected, previous) {
+export function rulerRow(events, selected, previous, until) {
   if (selected?.playable) return selected;
   const playable = events.filter((row) => row.playable);
   return (
     playable.find((row) => row.id === previous?.id) ||
     playable.find((row) => row.entry_id === previous?.entry_id && row.channel === previous?.channel) ||
+    (until && playable.find((row) => Date.parse(row.start) < until)) ||
     playable[0] ||
     null
   );

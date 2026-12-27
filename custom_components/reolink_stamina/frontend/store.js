@@ -289,6 +289,21 @@ export class StaminaStore extends EventTarget {
     this._afterRangeChange();
   }
 
+  /**
+   * Add the day before the range (-1) or after it (1), keeping what is loaded, playing and
+   * on screen: this is reading on past midnight, not asking for something else.
+   */
+  extendRange(delta) {
+    if (delta < 0 ? !this.canShiftBack : !this.canShiftForward) return false;
+    if (delta < 0) this.startDate = isoDate(addDays(parseIsoDate(this.startDate), -1));
+    else this.endDate = isoDate(addDays(parseIsoDate(this.endDate), 1));
+    this.rangePreset = null;
+    this._persist();
+    this._emit({ events: false });
+    this._scheduleResubscribe();
+    return true;
+  }
+
   /** Step the range by whole days, keeping its length. */
   shiftDays(delta) {
     const start = addDays(parseIsoDate(this.startDate), delta);

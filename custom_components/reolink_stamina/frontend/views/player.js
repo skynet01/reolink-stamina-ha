@@ -320,6 +320,7 @@ export class EventPlayer extends HTMLElement {
       this._clip = null;
       this._untrimmed = false;
       this._atClipEnd = false;
+      this._failed = false;
       // Back to the start, now, rather than when the new clip first reports a time. That
       // report waits on the recorder answering and — on a converted route — on ffmpeg
       // producing something, so the bar and the clock would otherwise sit on the previous
@@ -334,6 +335,20 @@ export class EventPlayer extends HTMLElement {
       this._atClipEnd = false;
       this._source.open({ seek, quiet: true });
     }
+    this._renderChrome();
+  }
+
+  /** Whether the open clip ran out or failed, so there is nothing playing to interrupt. */
+  get stopped() {
+    return Boolean(this._event) && (this._atClipEnd || this._failed || Boolean(this._video?.ended));
+  }
+
+  /** Play the open clip again from where it first opened. */
+  replay() {
+    if (!this._event || !this._built) return;
+    this._opening = Symbol();
+    this._untrimmed = this._atClipEnd = this._failed = false;
+    this._openAtEvent(this._event, this._opening, null);
     this._renderChrome();
   }
 
@@ -582,6 +597,7 @@ export class EventPlayer extends HTMLElement {
     // --- scrub bar
     this._scrub = new ScrubBar({
       onSeek: (ratio) => this._seekToRatio(ratio),
+      describe: (seconds) => this._describeMoment(seconds),
       onTogglePlay: () => this._togglePlay(),
     });
 
@@ -677,6 +693,7 @@ export class EventPlayer extends HTMLElement {
    */
   async _offerDownloadInstead(detail, lead = null) {
     if (!this._event) return;
+    this._failed = true;
 
     // First, whether there is anything left to play at all.
     //
@@ -884,6 +901,7 @@ export class EventPlayer extends HTMLElement {
 
   /** A frame arrived, so the route works and the chrome may have something new to say. */
   _onDecoded() {
+    this._failed = false;
     this._source.noteDecoded();
     this._renderChrome();
   }
@@ -1000,6 +1018,15 @@ export class EventPlayer extends HTMLElement {
     this._atClipEnd = false;
     this._overlay.show("mdi:progress-clock", "Seeking…", { spinner: true });
     this._source.open({ seek: target, quiet: true });
+  }
+
+  /** What a spot on the bar is: the time of day it shows, and how far into the clip. */
+  _describeMoment(seconds) {
+    const at = Date.parse(this._event?.start) + (this._clipBounds().start + seconds) * 1000;
+    return {
+      time: Number.isFinite(at) ? formatTime(new Date(at).toISOString()) : "",
+      offset: formatClock(seconds),
+    };
   }
 
   _step(delta) {
@@ -1194,9 +1221,8 @@ export class EventPlayer extends HTMLElement {
               exact: true,
               unusual,
               title:
-                `${cluster.kinds.map((kind) => triggerMeta(kind).label).join(", ")} detected ` +
-                `${Math.round(cluster.offset)}s into the recording` +
-                (unusual ? " — unusual for this camera" : ""),
+                `${cluster.kinds.map((kind) => triggerMeta(kind).label).join(", ")} detected` +
+                (unusual ? ", unusual for this camera" : ""),
             };
           })
         );
@@ -1220,9 +1246,7 @@ export class EventPlayer extends HTMLElement {
           ratio: preRoll.seconds / duration,
           tone: triggers.length ? triggerMeta(triggers[0]).tone : "neutral",
           exact: Boolean(preRoll.exact),
-          title: preRoll.exact
-            ? `Trigger fired ${preRoll.seconds}s in (pre-record buffer before this point)`
-            : `Trigger fired around ${preRoll.seconds}s in (estimated — this camera does not report its pre-record time)`,
+          title: preRoll.exact ? "Trigger" : "Trigger, estimated",
         },
       ]);
       this._prerollNote.replaceChildren(

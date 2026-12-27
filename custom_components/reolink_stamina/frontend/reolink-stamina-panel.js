@@ -30,7 +30,7 @@ import {
   timelinePlacement,
   isPhone,
 } from "./split.js";
-import { rulerRow } from "./timeline.js";
+import { rangeEdges, rulerRow } from "./timeline.js";
 import { forgetRoutesFromEarlierRelease } from "./playback/routes.js";
 import "./views/device-picker.js";
 import "./views/learned.js";
@@ -505,7 +505,9 @@ class ReolinkStaminaPanel extends HTMLElement {
 
     this._list.addEventListener("event-selected", (event) => {
       this._timeline.reveal();
-      this._store.selectEvent(event.detail.id);
+      // Pressing the clip that is already open again means watch it again, once it has stopped.
+      if (this._store.selectedEventId === event.detail.id && this._player.stopped) this._player.replay();
+      else this._store.selectEvent(event.detail.id);
     });
     this._player.addEventListener("close-player", () => this._closePlayer());
     this._player.addEventListener("step-event", (event) => {
@@ -522,10 +524,15 @@ class ReolinkStaminaPanel extends HTMLElement {
       onkeydown: (event) => this._onGutterKey(event),
       ondblclick: () => this._setTimelineWidth(null),
     });
-    this._timeline.addEventListener("timeline-seek", ({ detail: { row, seek } }) => {
-      this._pendingSeek = { id: row.id, seek };
+    const seekRecording = ({ type, detail: { row, seek } }) => {
+      // A marker with no exact time carries no seek, which the player reads as nothing to do
+      // when its clip is already the open one. Pressing it still means play it.
+      const replay = seek === null && this._store.selectedEventId === row.id;
+      this._pendingSeek = { id: row.id, seek, center: type === "timeline-seek" };
       this._store.selectEvent(row.id);
-    });
+      if (replay) this._player.replay();
+    };
+    this._timeline.addEventListener("timeline-seek", seekRecording);
     this._timeline.addEventListener("timeline-close", () => this._store.toggleTimeline());
     this._timeline.addEventListener("timeline-goto", ({ detail }) => this._store.goTo(detail));
     this._player.addEventListener("playback-position", ({ detail }) => {
@@ -821,7 +828,8 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._applyLayout();
     const parked = this._rulerAt && !selected ? store.events.find((row) => row.id === this._rulerAt) : null;
     this._rulerAt = null;
-    const ruler = store.timeline ? parked || rulerRow(store.events, selected, this._timeline.row) : null;
+    const ruler = store.timeline
+      ? parked || rulerRow(store.events, selected, this._timeline.row, store.startDate && rangeEdges(store).end) : null;
     this._timeline.update(store, ruler, selected?.id, this._hass?.locale, this._pendingSeek);
     this._player.store = store;
     this._player.api = this._api;
