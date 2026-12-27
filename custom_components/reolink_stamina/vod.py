@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -36,6 +37,27 @@ def _day_bounds(date: dt.date) -> tuple[dt.datetime, dt.datetime]:
     start = dt.datetime(date.year, date.month, date.day, 0, 0, 0)
     end = dt.datetime(date.year, date.month, date.day, 23, 59, 59)
     return start, end
+
+
+# How a recorder names its recordings: stream, channel, a flag, a stamp, a part.
+_NAMED_BY_CHANNEL = re.compile(r"[01]-(\d+)-\d-\d{14}-\d+")
+
+# A recording this far past the end of a day was not found by searching that day. Wide enough
+# for a recorder whose daylight saving dates disagree with the zone it is read in.
+_PAST_THE_DAY = dt.timedelta(hours=2)
+
+
+def named_channel(file: dict[str, Any]) -> int | None:
+    """Return the channel a recording's own name says it is from, if it says."""
+    match = _NAMED_BY_CHANNEL.fullmatch(file.get("name") or "")
+    return int(match[1]) if match else None
+
+
+def is_past_day(file: dict[str, Any], date: dt.date) -> bool:
+    """Whether a recording began well after `date` was over."""
+    stamp = str(file.get("file_start_id") or "")
+    limit = _day_bounds(date)[1] + _PAST_THE_DAY
+    return len(stamp) == 14 and stamp > limit.strftime("%Y%m%d%H%M%S")
 
 
 def is_continuous_day(files: list[dict[str, Any]], date: dt.date, unlabelled: int = 0) -> bool:
@@ -453,32 +475,63 @@ async def async_search_day(
         if (search_entry_id, search_channel) == (entry_id, channel)
         else f" for {entry_id} channel {channel}",
     )
-    _, vod_files = await host.api.request_vod_files(
-        search_channel,
-        start,
-        end,
-        stream=stream,
-        split_time=split_time,
-    )
-
-    # Measured over the whole result set, before anything is serialised: telling the two
-    # PlaybackTime conventions apart needs the rows that share a recording, and a single
-    # row cannot say which convention produced it.
-    #
-    # Both read the recordings in the recorder's own zone rather than the library's, whose
-    # DST dates are wrong: see recorder_zone.
     zone = recorder_zone(host.api)
-    playback_is_utc = playback_time_is_utc(vod_files, zone=zone)
-    serialised = [
-        serialize_file(
-            file,
-            playback_is_utc=playback_is_utc,
-            zone=zone,
-            source_entry_id=search_entry_id,
-            source_channel=search_channel,
+
+    async def ask() -> list[dict[str, Any]]:
+        _, vod_files = await host.api.request_vod_files(
+            search_channel,
+            start,
+            end,
+            stream=stream,
+            split_time=split_time,
         )
-        for file in vod_files
-    ]
+        # Measured over the whole result set, before anything is serialised: telling the two
+        # PlaybackTime conventions apart needs the rows that share a recording, and a single
+        # row cannot say which convention produced it.
+        #
+        # Both read the recordings in the recorder's own zone rather than the library's, whose
+        # DST dates are wrong: see recorder_zone.
+        playback_is_utc = playback_time_is_utc(vod_files, zone=zone)
+        return [
+            serialize_file(
+                file,
+                playback_is_utc=playback_is_utc,
+                zone=zone,
+                source_entry_id=search_entry_id,
+                source_channel=search_channel,
+            )
+            for file in vod_files
+        ]
+
+    def others(files: list[dict[str, Any]]) -> set[int]:
+        return {named_channel(file) for file in files} - {None, search_channel}
+
+    # A recorder asked several things at once can answer one search with what it found for
+    # another: a camera was seen holding a whole day of its neighbour's footage, from the day
+    # after, in place of its own. So an answer naming another channel or a later day is asked
+    # for again, and what still does not belong is left out. A recorder that says the same
+    # other number both times simply counts its channels differently.
+    serialised = await ask()
+    named = others(serialised)
+    if named or any(is_past_day(file, date) for file in serialised):
+        _LOGGER.debug(
+            "%s answered a search of channel %s on %s with recordings of channels %s; asking again",
+            search_entry_id,
+            search_channel,
+            date.isoformat(),
+            sorted(named),
+        )
+        serialised = await ask()
+        renumbered = len(named) == 1 and others(serialised) == named
+        found = len(serialised)
+        serialised = [
+            file
+            for file in serialised
+            if not is_past_day(file, date)
+            and (renumbered or named_channel(file) in (None, search_channel))
+        ]
+        if found and not serialised:
+            raise ValueError("The recorder answered with another camera's recordings")
 
     # Said once per search rather than per recording: a device that omits PlaybackTime omits
     # it from every row, and the interesting number is how many rows that was.

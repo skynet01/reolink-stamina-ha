@@ -779,3 +779,46 @@ async def test_re_enabling_the_channel_withdraws_the_redirect(cache: VodCache, h
 
     assert asked == [("entry", 0)]
     assert ("entry", 0) not in cache._sources
+
+
+async def test_days_saved_with_another_cameras_recordings_are_searched_again(hass, hass_storage):
+    """A recorder once answered with its neighbour's footage; that must not stay for a week."""
+
+    def day(channel: int, named: int, stamp: str) -> dict:
+        return {
+            "files": [
+                {
+                    "name": f"1-{named}-0-01260803140000-00000",
+                    "file_start_id": stamp,
+                    "source_entry_id": "nvr",
+                    "source_channel": channel,
+                }
+            ],
+            "fetched_at": time.time(),
+            "schema": FILE_SCHEMA_VERSION,
+        }
+
+    date = PAST.isoformat()
+    during = PAST.strftime("%Y%m%d") + "140000"
+    after = (PAST + dt.timedelta(days=1)).strftime("%Y%m%d") + "140000"
+    counts_from_one = day(1, 2, during)
+    counts_from_one["files"][0]["source_entry_id"] = "other"
+    hass_storage[STORAGE_KEY] = {
+        "version": STORAGE_VERSION,
+        "key": STORAGE_KEY,
+        "data": {
+            "days": {
+                f"nvr|4|sub|{date}": day(4, 4, during),
+                f"nvr|5|sub|{date}": day(5, 6, during),
+                f"nvr|7|sub|{date}": day(7, 7, after),
+                f"other|1|sub|{date}": counts_from_one,
+            },
+            "calendars": {},
+        },
+    }
+    cache = VodCache(hass)
+    await cache.async_load()
+    assert cache.peek_day("nvr", 4, "sub", PAST) is not None
+    assert cache.peek_day("nvr", 5, "sub", PAST) is None
+    assert cache.peek_day("nvr", 7, "sub", PAST) is None
+    assert cache.peek_day("other", 1, "sub", PAST) is not None

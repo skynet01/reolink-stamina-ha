@@ -6,6 +6,7 @@ import datetime as dt
 from zoneinfo import ZoneInfo
 
 from homeassistant.util import dt as dt_util
+import pytest
 from reolink_aio.typings import VOD_trigger
 
 from custom_components.reolink_stamina.vod import (
@@ -293,7 +294,7 @@ async def test_unlabelled_recordings_are_discarded_on_a_24_7_camera(hass) -> Non
         "custom_components.reolink_stamina.vod.async_get_host",
         return_value=FakeHost(api),
     ):
-        files, unlabelled = await async_search_day(hass, "entry", 0, "sub", dt.date(2026, 8, 1), 5)
+        files, unlabelled = await async_search_day(hass, "entry", 0, "sub", dt.date(2026, 8, 3), 5)
 
     assert unlabelled == 2
     assert [f["triggers"] for f in files] == [["person"], ["animal"]]
@@ -313,7 +314,7 @@ async def test_unlabelled_recordings_are_kept_on_an_event_camera(hass) -> None:
         "custom_components.reolink_stamina.vod.async_get_host",
         return_value=FakeHost(api),
     ):
-        files, unlabelled = await async_search_day(hass, "entry", 0, "sub", dt.date(2026, 8, 1), 5)
+        files, unlabelled = await async_search_day(hass, "entry", 0, "sub", dt.date(2026, 8, 3), 5)
 
     assert unlabelled == 0
     assert len(files) == 2
@@ -452,7 +453,7 @@ async def test_a_surviving_slice_of_continuous_footage_does_not_claim_the_whole_
         "custom_components.reolink_stamina.vod.async_get_host",
         return_value=FakeHost(api),
     ):
-        files, unlabelled = await async_search_day(hass, "entry", 0, "sub", dt.date(2026, 8, 1), 5)
+        files, unlabelled = await async_search_day(hass, "entry", 0, "sub", dt.date(2026, 8, 3), 5)
 
     assert unlabelled == 2
     assert len(files) == 1
@@ -1147,3 +1148,63 @@ async def test_the_search_asks_the_device_it_was_pointed_at(hass, patch_host) ->
 
     # The channel asked for is the recorder's, not the camera's.
     assert patch_host.api.search_calls[-1]["channel"] == 2
+
+
+# --------------------------------------------------------- another search's answer
+
+
+def _named(day: int, hour: int, channel: int) -> FakeVodFile:
+    start = dt.datetime(2026, 8, day, hour, 0, 0, tzinfo=TZ)
+    name = f"1-{channel}-0-012608{day:02d}{hour:02d}0000-00000"
+    return FakeVodFile(start, start + dt.timedelta(minutes=5), name=name)
+
+
+async def _answers(hass, *answers: list[FakeVodFile]) -> tuple[list[dict], int]:
+    """Search channel 5 on August 3, with the recorder saying `answers` one after another."""
+    from unittest.mock import patch as mock_patch
+
+    api = FakeApi()
+    left = list(answers)
+    asked = 0
+
+    async def request_vod_files(*args, **kwargs):
+        nonlocal asked
+        asked += 1
+        return [], left.pop(0)
+
+    api.request_vod_files = request_vod_files
+    with mock_patch(
+        "custom_components.reolink_stamina.vod.async_get_host", return_value=FakeHost(api)
+    ):
+        files, _ = await async_search_day(hass, "entry", 5, "sub", dt.date(2026, 8, 3), 5)
+    return files, asked
+
+
+async def test_an_answer_about_another_camera_is_asked_for_again(hass) -> None:
+    """Seen on a real recorder: a camera's day held its neighbour's footage of the day after."""
+    files, asked = await _answers(hass, [_named(4, 9, 6), _named(4, 10, 6)], [_named(3, 9, 5)])
+    assert asked == 2
+    assert [file["name"][:3] for file in files] == ["1-5"]
+
+
+async def test_what_does_not_belong_is_left_out_of_a_second_mixed_answer(hass) -> None:
+    mixed = [_named(3, 9, 5), _named(3, 9, 6), _named(3, 10, 7), _named(4, 9, 5)]
+    files, _ = await _answers(hass, mixed, mixed)
+    assert [file["name"][:3] for file in files] == ["1-5"]
+
+
+async def test_nothing_but_another_camera_is_an_error_rather_than_a_quiet_day(hass) -> None:
+    with pytest.raises(ValueError, match="another camera"):
+        await _answers(hass, [_named(4, 9, 6)], [_named(4, 9, 6)])
+
+
+async def test_a_recorder_that_counts_its_channels_from_one_is_believed(hass) -> None:
+    files, asked = await _answers(hass, [_named(3, 9, 6)], [_named(3, 9, 6)])
+    assert (len(files), asked) == (1, 2)
+
+
+async def test_the_rest_of_a_recording_running_past_midnight_stays(hass) -> None:
+    """One long recording, split: the parts after midnight share the start of the first."""
+    late = _named(3, 23, 5)
+    files, asked = await _answers(hass, [late])
+    assert (len(files), asked) == (1, 1)

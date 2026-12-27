@@ -43,7 +43,7 @@ from .reolink_registry import (
     ReolinkIncompatibleError,
     async_paired_channel,
 )
-from .vod import async_search_calendar, async_search_day
+from .vod import async_search_calendar, async_search_day, is_past_day, named_channel
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,12 +191,39 @@ class VodCache:
                 self._calendars[key] = CalendarRecord.from_dict(raw)
             except (TypeError, ValueError, AttributeError):
                 _LOGGER.debug("Discarding malformed cached calendar %s", key)
+        self._drop_misanswered()
         self._prune()
         _LOGGER.debug(
             "Loaded %s cached camera-days and %s calendars",
             len(self._days),
             len(self._calendars),
         )
+
+    def _drop_misanswered(self) -> None:
+        """Forget days saved with another camera's recordings, so they are searched again.
+
+        Only where a recorder's names have been seen to agree with its channel numbers; one
+        that counts differently disagrees on every day it has.
+        """
+        agreeing: set[str] = set()
+        misplaced: dict[str, str] = {}
+        late: set[str] = set()
+        for key, record in self._days.items():
+            entry_id, _, _, date, *_ = key.split("|")
+            for file in record.files:
+                source = file.get("source_entry_id") or entry_id
+                named = named_channel(file)
+                if is_past_day(file, dt.date.fromisoformat(date)):
+                    late.add(key)
+                if named is None or file.get("source_channel") is None:
+                    continue
+                if named == file["source_channel"]:
+                    agreeing.add(source)
+                else:
+                    misplaced[key] = source
+        for key in late | {key for key, source in misplaced.items() if source in agreeing}:
+            _LOGGER.debug("Discarding cached day %s: it holds other recordings", key)
+            del self._days[key]
 
     def _prune(self) -> None:
         """Drop anything older than the device's own search window.
